@@ -3,3 +3,11 @@
 ._*
 .AppleDouble
 .LSOverride
+
+# Thumbnails
+imgui.ini
+.polyscope.ini
+
+# SplishSplash 
+reference/scenes/Cache/
+reference/output/
