@@ -35,7 +35,43 @@ struct Particle {
     double pressure = 0.0;
     double factor = 0.0;                // k_i in Equation 79
     Vec3 acceleration = Vec3::Zero();
+    std::vector<size_t> neighbors;      // indices into particles, including this particle
 };
+
+// Neighborhood Search, cells of width h, search the current cell and its 26 neighbours.
+void findNeighbors(std::vector<Particle>& particles) {
+    const int n = static_cast<int>(std::ceil(boxSize / h)); // cells along each axis
+    std::vector<std::vector<size_t>> cells(n * n * n);
+    auto coordinate = [n](double position) {
+        return std::clamp(static_cast<int>(std::floor(position / h)), 0, n - 1);
+    };
+    auto cellIndex = [n](int x, int y, int z) { return (x * n + y) * n + z; };
+
+    // Put every particle index into one grid cell.
+    for (size_t j = 0; j < particles.size(); ++j) {
+        const Vec3& p = particles[j].position;
+        cells[cellIndex(coordinate(p.x()), coordinate(p.y()), coordinate(p.z()))].push_back(j);
+    }
+
+    for (Particle& i : particles) {
+        i.neighbors.clear();
+        const int cx = coordinate(i.position.x());
+        const int cy = coordinate(i.position.y());
+        const int cz = coordinate(i.position.z());
+        for (int x = cx - 1; x <= cx + 1; ++x) {
+            for (int y = cy - 1; y <= cy + 1; ++y) {
+                for (int z = cz - 1; z <= cz + 1; ++z) {
+                    if (x < 0 || y < 0 || z < 0 || x >= n || y >= n || z >= n) continue;
+                    for (size_t j : cells[cellIndex(x, y, z)]) {
+                        // Nearby cells are only candidates; enforce the spherical support.
+                        if ((i.position - particles[j].position).squaredNorm() < h * h)
+                            i.neighbors.push_back(j);
+                    }
+                }
+            }
+        }
+    }
+}
 
 // Add one inlet layer. Its dimensions match the initial waterfall block.
 void emitWaterfallLayer(std::vector<Particle>& particles, int rows, int columns) {
@@ -79,13 +115,15 @@ Vec3 kernelGradient(const Vec3& r, double h) {
     return (sigma * derivative / h) * (r / distance);
 }
 
-// Equations 11 and 79: recompute only when positions change.
+// Rebuild after motion, emission, or removal; reuse neighbours during pressure solves.
 void updateDensityAndFactor(std::vector<Particle>& particles) {
+    findNeighbors(particles);
     for (Particle& i : particles) {
         i.density = 0.0;
         Vec3 gradientSum = Vec3::Zero();
         double squaredGradientSum = 0.0;
-        for (const Particle& j : particles) {
+        for (size_t index : i.neighbors) {
+            const Particle& j = particles[index];
             const Vec3 r = i.position - j.position;
             i.density += j.mass * kernel(r, h); // includes self contribution
             const Vec3 gradient = j.mass * kernelGradient(r, h);
@@ -101,7 +139,8 @@ void updateDensityAndFactor(std::vector<Particle>& particles) {
 // Equation 80: positive means neighbours are moving together (compression).
 double densityRate(const Particle& i, const std::vector<Particle>& particles) {
     double rate = 0.0;
-    for (const Particle& j : particles) {
+    for (size_t index : i.neighbors) {
+        const Particle& j = particles[index];
         rate += j.mass * (i.velocity - j.velocity).dot(
             kernelGradient(i.position - j.position, h));
     }
@@ -142,7 +181,8 @@ SolverInfo solvePressure(std::vector<Particle>& particles, double dt, bool corre
         // so each velocity can be updated without affecting another correction.
         for (Particle& i : particles) {
             Vec3 acceleration = Vec3::Zero();
-            for (const Particle& j : particles) {
+            for (size_t index : i.neighbors) {
+                const Particle& j = particles[index];
                 acceleration -= j.mass
                     * (i.pressure / (i.density * i.density)
                        + j.pressure / (j.density * j.density))
@@ -175,7 +215,8 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
     double maxSpeed = 0.0;
     for (Particle& i : particles) {
         i.acceleration = Vec3(0.0, -9.81, 0.0);
-        for (const Particle& j : particles) {
+        for (size_t index : i.neighbors) {
+            const Particle& j = particles[index];
             const Vec3 r = i.position - j.position;
             const double distance = r.norm();
             if (distance == 0.0 || distance >= h) continue;
