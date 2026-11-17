@@ -185,7 +185,7 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
         }
         maxSpeed = std::max(maxSpeed, (i.velocity + maxDt * i.acceleration).norm());
     }
-    // Equation 33, conservatively using speeds predicted over maxDt.
+    // use CFL heuristic to estimate the sumulation time step, Equation 33
     const double dt = maxSpeed > 0.0 ? std::min(maxDt, 0.4 * spacing / maxSpeed) : maxDt;
     for (Particle& i : particles) i.velocity += dt * i.acceleration;
 
@@ -206,8 +206,7 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
         }
     }
     if (waterfall) {
-        // Open drain at the bottom: remove particles that have reached the floor.
-        // remove_if moves survivors to the front; erase removes the remaining tail.
+        // remove particles that have reached the floor.
         particles.erase(std::remove_if(particles.begin(), particles.end(), [](const Particle& p) {
             return p.position.y() <= spacing / 2.0;
         }), particles.end());
