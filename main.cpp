@@ -38,7 +38,7 @@ struct Particle {
     std::vector<size_t> neighbors;      // indices into particles, including this particle
 };
 
-// Neighborhood Search, cells of width h, search the current cell and its 26 neighbours.
+// Neighborhood Search, cells of width h, search the current cell and all neighbours (also diagonal so total 26).
 void findNeighbors(std::vector<Particle>& particles) {
     const int n = static_cast<int>(std::ceil(boxSize / h)); // cells along each axis
     std::vector<std::vector<size_t>> cells(n * n * n);
@@ -73,7 +73,7 @@ void findNeighbors(std::vector<Particle>& particles) {
     }
 }
 
-// Add one inlet layer. Its dimensions match the initial waterfall block.
+// inlet layer for waterfall example
 void emitWaterfallLayer(std::vector<Particle>& particles, int rows, int columns) {
     const double mass = restDensity * spacing * spacing * spacing;
     for (int y = 0; y < rows; ++y) {
@@ -136,7 +136,7 @@ void updateDensityAndFactor(std::vector<Particle>& particles) {
     }
 }
 
-// Equation 80: positive means neighbours are moving together (compression).
+// positive means neighbours are moving together (compression), Equation 80.
 double densityRate(const Particle& i, const std::vector<Particle>& particles) {
     double rate = 0.0;
     for (size_t index : i.neighbors) {
@@ -152,8 +152,8 @@ struct SolverInfo {
     double error = 0.0; // mean positive residual divided by restDensity
 };
 
-// Algorithms 5 and 4 share the correction loop; only their source term differs.
-// correctDensity=true: predicted density error; false: density time derivative.
+// Algorithms 5 and 4 share the correction loop, only their source term differs, 
+// correctDensity bool switches between the algorithms , true => predicted density error, false => density time derivative.
 SolverInfo solvePressure(std::vector<Particle>& particles, double dt, bool correctDensity) {
     SolverInfo info;
     if (particles.empty()) return info;
