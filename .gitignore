@@ -3,3 +3,8 @@
 ._*
 .AppleDouble
 .LSOverride
+
+# Local build and viewer settings
+/build/
+/.polyscope.ini
+/imgui.ini
