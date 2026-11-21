@@ -29,17 +29,6 @@ constexpr Scalar LedgeHeight = 0.65; // waterfall platform, metres
 constexpr Scalar LedgeEnd = 0.45;    // water flows toward +x, then falls here
 constexpr Scalar InletSpeed = 0.7;   // metres per second
 
-struct Particle {
-    Vector3 position;
-    Vector3 velocity;
-    Scalar mass;
-    Scalar density = 0.0;
-    Scalar pressure = 0.0;
-    Scalar factor = 0.0; // k_i in Equation 79
-    Vector3 acceleration = Vector3::Zero();
-    std::vector<size_t> neighbors; // indices into particles, including this particle
-};
-
 // Neighborhood Search, cells of width h, search the current cell and all neighbours (also diagonal so total 26).
 void findNeighbors(std::vector<Particle> &particles) {
     const int n = static_cast<int>(std::ceil(BoxSize / g_h)); // cells along each axis
@@ -223,21 +212,21 @@ Scalar step(
     std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, const bool waterfall
 ) {
     Scalar maxSpeed = 0.0;
-    for (Particle &i : particles) {
-        i.acceleration = Vector3(0.0, -9.81, 0.0);
-        for (size_t index : i.neighbors) {
-            const Particle &j = particles[index];
-            const Vector3 r = i.position - j.position;
+    for (Particle &particle : particles) {
+        particle.acceleration = Vector3(0.0, -9.81, 0.0);
+        for (const size_t index : particle.neighbors) {
+            const Particle &neighbor = particles[index];
+            const Vector3 r = particle.position - neighbor.position;
             const Scalar distance = r.norm();
             if (distance == 0.0 || distance >= g_h)
                 continue;
             // Viscosity coefficient times the velocity Laplacian (Equation 23).
-            i.acceleration -= 2.0 * Viscosity * (j.mass / j.density) * (i.velocity - j.velocity) *
-                              kernelGradient(r, g_h).norm() / distance;
+            particle.acceleration -= 2.0 * Viscosity * (neighbor.mass / neighbor.density) *
+                                     (particle.velocity - neighbor.velocity) * kernelGradient(r, g_h).norm() / distance;
         }
-        maxSpeed = std::max(maxSpeed, (i.velocity + MaxDt * i.acceleration).norm());
+        maxSpeed = std::max(maxSpeed, (particle.velocity + MaxDt * particle.acceleration).norm());
     }
-    // use CFL heuristic to estimate the sumulation time step, Equation 33
+    // use CFL heuristic to estimate the simulation time step, Equation 33
     const Scalar dt = maxSpeed > 0.0 ? std::min<Scalar>(MaxDt, 0.4 * g_spacing / maxSpeed) : MaxDt;
     for (Particle &i : particles)
         i.velocity += dt * i.acceleration;
@@ -247,7 +236,7 @@ Scalar step(
         const Scalar oldHeight = i.position.y();
         i.position += dt * i.velocity;
 
-        // simple boundry model, implementing box and waterfall example
+        // simple boundary model, implementing box and waterfall example
         collideWithBox(i);
         // One-sided platform: catch particles crossing its top from above.
         // Past the edge they fall freely; particles underneath are not lifted.
@@ -259,14 +248,7 @@ Scalar step(
     }
     if (waterfall) {
         // remove particles that have reached the floor.
-        particles.erase(
-            std::remove_if(
-                particles.begin(),
-                particles.end(),
-                [](const Particle &p) { return p.position.y() <= g_spacing / 2.0; }
-            ),
-            particles.end()
-        );
+        std::erase_if(particles, [](const Particle &p) { return p.position.y() <= g_spacing / 2.0; });
     }
     updateDensityAndFactor(particles);
     divergenceInfo = solvePressure(particles, dt, false); // Algorithm 4, divergence-free solver
@@ -280,7 +262,7 @@ int main(const int argc, char **argv) {
         return 1;
     }
     const bool waterfall = scene == "waterfall";
-    int particleCount = waterfall ? 128 : 512;
+    size_t particleCount = waterfall ? 128 : 512;
     if (argc == 3) {
         const std::string input = argv[2];
         const auto result = std::from_chars(input.data(), input.data() + input.size(), particleCount);
@@ -308,7 +290,7 @@ int main(const int argc, char **argv) {
     std::vector<Particle> particles;
     for (int x = 0; x < nx; ++x) {
         for (int y = 0; y < ny; ++y) {
-            for (int z = 0; z < nz && particles.size() < static_cast<size_t>(particleCount); ++z) {
+            for (int z = 0; z < nz && particles.size() < particleCount; ++z) {
                 const Vector3 position = origin + g_spacing * Vector3(x, y, z);
                 particles.push_back({position, velocity, mass});
             }
