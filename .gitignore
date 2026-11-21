@@ -11,3 +11,5 @@ imgui.ini
 # SplishSplash 
 reference/scenes/Cache/
 reference/output/
+
+/build/

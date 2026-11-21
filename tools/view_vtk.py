@@ -58,8 +58,13 @@ def main():
              "color": "density"}
 
     def show(i):
+        nonlocal cloud
         pts, data = load(i)
-        cloud.update_point_positions(pts)
+        if cloud.n_points() != len(pts):
+            cloud = ps.register_point_cloud("fluid", pts)
+            cloud.set_radius(PARTICLE_RADIUS, relative=False)
+        else:
+            cloud.update_point_positions(pts)
         if state["color"] == "velocity_magnitude":
             values = np.linalg.norm(data["velocity"], axis=1)
         else:
