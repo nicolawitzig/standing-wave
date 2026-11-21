@@ -4,10 +4,11 @@
 .AppleDouble
 .LSOverride
 
-# Thumbnails
-imgui.ini
-.polyscope.ini
+# Local build and viewer settings
+/build/
+/.polyscope.ini
+/imgui.ini
 
-# SplishSplash 
+# SplishSplash
 reference/scenes/Cache/
 reference/output/
