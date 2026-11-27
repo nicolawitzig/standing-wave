@@ -306,43 +306,21 @@ int main(int argc, char* argv[])
 
         const auto totalStart = std::chrono::steady_clock::now();
 
-        // Process every frame
-        for (std::size_t i = 0; i < files.size(); ++i) {
-
-            std::cout << "\n------------------------------------\n";
-            std::cout << "Frame " << (i + 1)
-                      << " / " << files.size() << "\n";
-
+        #pragma omp parallel for schedule(dynamic, 1) reduction(+:successful, failed)
+        for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(files.size()); ++i) {
             try {
-
-                // Preserve relative directory structure
-                fs::path relativePath =
-                    fs::relative(files[i], inputDir);
-
+                fs::path relativePath = fs::relative(files[i], inputDir);
                 relativePath.replace_extension(".obj");
 
-                const fs::path objPath =
-                    outputDir / relativePath;
-
-                processFrame(
-                    files[i],
-                    objPath,
-                    particleRadius,
-                    particleMass,
-                    threshold,
-                    cubeSizeFactor,
-                    smoothingFactor
-                );
-
+                processFrame(files[i], outputDir / relativePath,
+                            particleRadius, particleMass, threshold,
+                            cubeSizeFactor, smoothingFactor);
                 ++successful;
-
             }
             catch (const std::exception& e) {
                 ++failed;
-
-                std::cerr << "\nERROR processing "
-                          << files[i] << ":\n"
-                          << e.what() << "\n";
+                #pragma omp critical(log)
+                std::cerr << "ERROR processing " << files[i] << ":\n" << e.what() << "\n";
             }
         }
 
