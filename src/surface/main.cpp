@@ -231,17 +231,17 @@ void processFrame(
 // ------------------------------------------------------------
 // Main
 // ------------------------------------------------------------
-
 int main(int argc, char* argv[])
 {
-    if (argc < 4 || argc > 6) {
+    if (argc < 4 || argc > 7) {
         std::cerr
             << "Usage:\n"
             << "  ./surface_converter <input_dir> <output_dir> <threshold> "
-            << "[cubeSizeFactor] [smoothingFactor]\n\n"
+            << "[cubeSizeFactor] [smoothingFactor] [maxFrames]\n"
+            << "  maxFrames = 0 converts all frames (default)\n\n"
             << "Example:\n"
             << "  ./surface_converter ./vtk_frames ./obj_frames "
-            << "0.5 0.5 2.0\n";
+            << "0.5 0.5 2.0 45\n";
 
         return 1;
     }
@@ -260,6 +260,15 @@ int main(int argc, char* argv[])
 
         const double smoothingFactor =
             argc >= 6 ? std::stod(argv[5]) : 2.0;
+
+        // Frame limit (0 = all frames)
+        const long long maxFramesInput =
+            argc >= 7 ? std::stoll(argv[6]) : 0;
+
+        if (maxFramesInput < 0)
+            throw std::runtime_error("maxFrames must be 0 or positive");
+
+        const auto maxFrames = static_cast<std::size_t>(maxFramesInput);
 
         // Validate input directory
         if (!fs::exists(inputDir) || !fs::is_directory(inputDir))
@@ -283,12 +292,10 @@ int main(int argc, char* argv[])
         // Find and sort frames
         std::vector<fs::path> files =
             findVtkFiles(inputDir);
-        const std::size_t maxFrames = 45;
 
         if (maxFrames > 0 && files.size() > maxFrames) {
             files.resize(maxFrames);
         }
-
         if (files.empty())
             throw std::runtime_error("No VTK files found");
 
@@ -299,8 +306,6 @@ int main(int argc, char* argv[])
         std::cout << "Input:            " << inputDir << "\n";
         std::cout << "Output:           " << outputDir << "\n";
         std::cout << "Frames:           " << files.size() << "\n";
-        std::cout << "Particle radius:  " << particleRadius << "\n";
-        std::cout << "Particle mass:    " << particleMass << "\n";
         std::cout << "Threshold:        " << threshold << "\n";
         std::cout << "Cube size factor: " << cubeSizeFactor << "\n";
         std::cout << "Smoothing factor: " << smoothingFactor << "\n";

@@ -50,6 +50,8 @@ def main():
     ps.set_up_dir("y_up")
     ps.set_ground_plane_mode("none")
 
+    
+
     pts, _ = load(0)
     cloud = ps.register_point_cloud("fluid", pts)
     cloud.set_radius(PARTICLE_RADIUS, relative=False)
