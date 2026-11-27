@@ -361,6 +361,10 @@ int main(int argc, char** argv) try {
     double nextEmission = emissionInterval;
     size_t frame = 0;
     writeFrame(folder, frame, time, particles);
+    std::ofstream params(folder / "params.txt");
+    params.precision(17);
+    params << spacing / 2.0 << ' ' << mass << '\n';
+    if (!params) throw std::runtime_error("Could not write params.txt");
     while (time < duration) {
         const double target = std::min(++frame / 50.0, duration);
         while (time < target) {

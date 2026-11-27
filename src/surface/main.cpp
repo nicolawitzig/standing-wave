@@ -234,15 +234,14 @@ void processFrame(
 
 int main(int argc, char* argv[])
 {
-    if (argc < 6 || argc > 8) {
+    if (argc < 4 || argc > 6) {
         std::cerr
             << "Usage:\n"
-            << "  ./surface_converter <input_dir> <output_dir> "
-            << "<particleRadius> <particleMass> <threshold> "
+            << "  ./surface_converter <input_dir> <output_dir> <threshold> "
             << "[cubeSizeFactor] [smoothingFactor]\n\n"
             << "Example:\n"
             << "  ./surface_converter ./vtk_frames ./obj_frames "
-            << "0.025 0.0002 0.5 0.5 2.0\n";
+            << "0.5 0.5 2.0\n";
 
         return 1;
     }
@@ -253,22 +252,27 @@ int main(int argc, char* argv[])
         const fs::path inputDir = argv[1];
         const fs::path outputDir = argv[2];
 
-        // Simulation parameters
-        const double particleRadius = std::stod(argv[3]);
-        const double particleMass = std::stod(argv[4]);
-        const double threshold = std::stod(argv[5]);
+        // Reconstruction parameters
+        const double threshold = std::stod(argv[3]);
 
-        // Optional reconstruction parameters
         const double cubeSizeFactor =
-            argc >= 7 ? std::stod(argv[6]) : 0.5;
+            argc >= 5 ? std::stod(argv[4]) : 0.5;
 
         const double smoothingFactor =
-            argc >= 8 ? std::stod(argv[7]) : 2.0;
+            argc >= 6 ? std::stod(argv[5]) : 2.0;
 
-        // Validate parameters
+        // Validate input directory
         if (!fs::exists(inputDir) || !fs::is_directory(inputDir))
             throw std::runtime_error("Invalid input directory");
 
+        // Read particle parameters written by the simulation
+        double particleRadius = 0.0;
+        double particleMass = 0.0;
+        std::ifstream params(inputDir / "params.txt");
+        if (!(params >> particleRadius >> particleMass))
+            throw std::runtime_error("Cannot read params.txt in input directory");
+
+        // Validate parameters
         if (!std::isfinite(particleRadius) || particleRadius <= 0.0 ||
             !std::isfinite(particleMass) || particleMass <= 0.0 ||
             !std::isfinite(threshold) ||
