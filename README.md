@@ -7,6 +7,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/sph 2 output/cube cube 512
 python tools/view_vtk.py output/cube
+./build/surface_converter  ./output/cube ./output/cube_obj 0.5
+python tools/view_obj.py output/cube_obj
 ```
 
 Usage is `sph <seconds> <output-folder> [cube|waterfall] [initial-particle-count]`.
