@@ -1,3 +1,4 @@
+#include "wave_channel.h"
 #include <Eigen/Core>
 #include <algorithm>
 #include <charconv>
@@ -25,6 +26,9 @@ constexpr double ledgeHeight = 0.65;    // waterfall platform, metres
 constexpr double ledgeEnd = 0.45;       // water flows toward +x, then falls here
 constexpr double inletSpeed = 0.7;     // metres per second
 
+enum class Scene { cube, waterfall, wave };
+Vec3 domainSize = Vec3::Constant(boxSize);
+
 struct Particle {
     Vec3 position;
     Vec3 velocity;
@@ -39,28 +43,28 @@ struct Particle {
 
 // Neighborhood Search, cells of width h, search the current cell and all neighbours (also diagonal so total 26).
 void findNeighbors(std::vector<Particle>& particles) {
-    const int n = static_cast<int>(std::ceil(boxSize / h)); // cells along each axis
-    std::vector<std::vector<size_t>> cells(n * n * n);
-    auto coordinate = [n](double position) {
-        return std::clamp(static_cast<int>(std::floor(position / h)), 0, n - 1);
+    const Eigen::Vector3i n = (domainSize / h).array().ceil().cast<int>();
+    std::vector<std::vector<size_t>> cells(static_cast<size_t>(n.x()) * n.y() * n.z());
+    auto cellOf = [&n](const Vec3& position) -> Eigen::Vector3i {
+        return (position / h).array().floor().cast<int>().max(0).min(n.array() - 1);
     };
-    auto cellIndex = [n](int x, int y, int z) { return (x * n + y) * n + z; };
+    auto cellIndex = [&n](int x, int y, int z) {
+        return (static_cast<size_t>(x) * n.y() + y) * n.z() + z;
+    };
 
     // Put every particle index into one grid cell.
     for (size_t j = 0; j < particles.size(); ++j) {
-        const Vec3& p = particles[j].position;
-        cells[cellIndex(coordinate(p.x()), coordinate(p.y()), coordinate(p.z()))].push_back(j);
+        const auto cell = cellOf(particles[j].position);
+        cells[cellIndex(cell.x(), cell.y(), cell.z())].push_back(j);
     }
 
     for (Particle& i : particles) {
         i.neighbors.clear();
-        const int cx = coordinate(i.position.x());
-        const int cy = coordinate(i.position.y());
-        const int cz = coordinate(i.position.z());
-        for (int x = cx - 1; x <= cx + 1; ++x) {
-            for (int y = cy - 1; y <= cy + 1; ++y) {
-                for (int z = cz - 1; z <= cz + 1; ++z) {
-                    if (x < 0 || y < 0 || z < 0 || x >= n || y >= n || z >= n) continue;
+        const auto cell = cellOf(i.position);
+        for (int x = cell.x() - 1; x <= cell.x() + 1; ++x) {
+            for (int y = cell.y() - 1; y <= cell.y() + 1; ++y) {
+                for (int z = cell.z() - 1; z <= cell.z() + 1; ++z) {
+                    if (x < 0 || y < 0 || z < 0 || x >= n.x() || y >= n.y() || z >= n.z()) continue;
                     for (size_t j : cells[cellIndex(x, y, z)]) {
                         // Nearby cells are only candidates; enforce the spherical support.
                         if ((i.position - particles[j].position).squaredNorm() < h * h)
@@ -72,18 +76,22 @@ void findNeighbors(std::vector<Particle>& particles) {
     }
 }
 
-// inlet layer for waterfall example
-void emitWaterfallLayer(std::vector<Particle>& particles, int rows, int columns, unsigned int& nextId) {
+// An inlet emits one cross-section each time the flow advances by one spacing.
+struct Inlet {
+    Vec3 origin;
+    double speed;
+    int rows, columns;
+};
+
+void emitLayer(std::vector<Particle>& particles, const Inlet& inlet, unsigned int& nextId) {
     const double mass = restDensity * spacing * spacing * spacing;
-    for (int y = 0; y < rows; ++y) {
-        for (int z = 0; z < columns; ++z) {
-            const Vec3 position(spacing / 2.0, ledgeHeight + spacing / 2.0 + y * spacing,
-                                0.2 + spacing / 2.0 + z * spacing);
-            bool occupied = false;
-            for (const Particle& p : particles) {
-                if ((p.position - position).norm() < 0.8 * spacing) occupied = true;
-            }
-            if (!occupied) particles.push_back({position, Vec3(inletSpeed, 0.0, 0.0), mass, nextId++});
+    for (int y = 0; y < inlet.rows; ++y) {
+        for (int z = 0; z < inlet.columns; ++z) {
+            const Vec3 position = inlet.origin + spacing * Vec3(0, y, z);
+            const bool occupied = std::any_of(particles.begin(), particles.end(), [&](const Particle& p) {
+                return (p.position - position).squaredNorm() < 0.64 * spacing * spacing;
+            });
+            if (!occupied) particles.push_back({position, Vec3(inlet.speed, 0.0, 0.0), mass, nextId++});
         }
     }
 }
@@ -210,7 +218,7 @@ void collideWithBox(Particle& i) {
 
 // Algorithm 6. Returns the time advanced by this step.
 double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInfo& divergenceInfo,
-            bool waterfall, double remaining) {
+            Scene scene, double remaining) {
     double maxSpeed = 0.0;
     for (Particle& i : particles) {
         i.acceleration = Vec3(0.0, -9.81, 0.0);
@@ -233,23 +241,29 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
 
     densityInfo = solvePressure(particles, dt, true); // Algorithm 5, constant density solver
     for (Particle& i : particles) {
+        // Prescribe the feed velocity across the first wave inlet layer.
+        if (scene == Scene::wave && i.position.x() < 1.5 * spacing)
+            i.velocity = Vec3(wave::inletSpeed, 0.0, 0.0);
         const double oldHeight = i.position.y();
         i.position += dt * i.velocity;
 
-        // simple boundry model, implementing box and waterfall example
+        if (scene == Scene::wave) {
+            wave::collide(i.position, i.velocity, spacing / 2.0);
+            continue;
+        }
         collideWithBox(i);
         // One-sided platform: catch particles crossing its top from above.
         // Past the edge they fall freely; particles underneath are not lifted.
         const double contactHeight = ledgeHeight + spacing / 2.0;
-        if (waterfall && i.position.x() <= ledgeEnd
+        if (scene == Scene::waterfall && i.position.x() <= ledgeEnd
             && oldHeight >= contactHeight && i.position.y() < contactHeight) {
             i.position.y() = contactHeight;
             i.velocity.y() = std::max(i.velocity.y(), 0.0);
         }
     }
-    if (waterfall) {
-        // remove particles that have reached the floor.
-        particles.erase(std::remove_if(particles.begin(), particles.end(), [](const Particle& p) {
+    if (scene != Scene::cube) {
+        particles.erase(std::remove_if(particles.begin(), particles.end(), [scene](const Particle& p) {
+            if (scene == Scene::wave) return p.position.x() >= wave::outlet;
             return p.position.y() <= spacing / 2.0;
         }), particles.end());
     }
@@ -300,9 +314,9 @@ void writeFrame(const std::filesystem::path& folder, size_t frame, double time,
 }
 
 int main(int argc, char** argv) try {
-    const std::string scene = argc > 3 ? argv[3] : "cube";
-    if (argc < 3 || argc > 5 || (scene != "cube" && scene != "waterfall")) {
-        std::cerr << "Usage: sph <seconds> <output-folder> [cube|waterfall] [initial-particle-count]\n";
+    const std::string name = argc > 3 ? argv[3] : "cube";
+    if (argc < 3 || argc > 5 || (name != "cube" && name != "waterfall" && name != "wave")) {
+        std::cerr << "Usage: sph <seconds> <output-folder> [cube|waterfall|wave] [initial-particle-count]\n";
         return 1;
     }
     char* end;
@@ -311,8 +325,8 @@ int main(int argc, char** argv) try {
         std::cerr << "Simulation time must be a positive finite number of seconds.\n";
         return 1;
     }
-    const bool waterfall = scene == "waterfall";
-    int particleCount = waterfall ? 128 : 512;
+    const Scene scene = name == "wave" ? Scene::wave : name == "waterfall" ? Scene::waterfall : Scene::cube;
+    int particleCount = scene == Scene::wave ? 2880 : scene == Scene::waterfall ? 128 : 512;
     if (argc == 5) {
         const std::string input = argv[4];
         const auto result = std::from_chars(input.data(), input.data() + input.size(), particleCount);
@@ -329,48 +343,65 @@ int main(int argc, char** argv) try {
         return 1;
     }
 
-    // Keep the initial physical size: cube 0.8^3 m, waterfall 0.4 x 0.4 x 0.8 m.
-    // Use enough lattice cells for the requested count; the last layer may be partial.
-    int nx = 1;
-    while (1LL * nx * nx * nx * (waterfall ? 2 : 1) < particleCount) ++nx;
-    const int ny = nx;
-    const int nz = waterfall ? 2 * nx : nx;
-    spacing = (waterfall ? 0.4 : 0.8) / nx;
+    // Seed a rectangular block on a cell-centred lattice.
+    int rows, columns;
+    Vec3 origin, pitch, velocity;
+    Inlet inlet;
+    if (scene == Scene::wave) {
+        const double volume = wave::poolLength * wave::initialPoolDepth * wave::width;
+        spacing = std::min({wave::inletDepth, wave::initialPoolDepth, std::cbrt(volume / particleCount)});
+        // Fit whole particle diameters between the bed and the initial waterline.
+        rows = std::max(1, static_cast<int>(std::floor(wave::initialPoolDepth / spacing)));
+        columns = std::max(1, static_cast<int>(std::round(wave::width / spacing)));
+        const int slices = 1 + (particleCount - 1) / (rows * columns);
+        pitch = Vec3(wave::poolLength / slices, wave::initialPoolDepth / rows, wave::width / columns);
+        origin = Vec3(wave::poolStart, 0.0, 0.0) + 0.5 * pitch;
+        velocity = Vec3::Zero();
+        const int inletRows = std::max(1, static_cast<int>(std::round(wave::inletDepth / spacing)));
+        const int inletColumns = std::max(1, static_cast<int>(std::floor(wave::width / spacing + 1e-9)));
+        const double firstZ = (wave::width - (inletColumns - 1) * spacing) / 2.0;
+        inlet = {Vec3(spacing / 2.0, wave::inletBed + spacing / 2.0, firstZ),
+                 wave::inletSpeed, inletRows, inletColumns};
+        domainSize = Vec3(wave::outlet, wave::inletBed + 2.0 * wave::inletDepth, wave::width);
+    } else {
+        const bool waterfall = scene == Scene::waterfall;
+        rows = 1;
+        while (1LL * rows * rows * rows * (waterfall ? 2 : 1) < particleCount) ++rows;
+        columns = waterfall ? 2 * rows : rows;
+        spacing = (waterfall ? 0.4 : 0.8) / rows;
+        pitch = Vec3::Constant(spacing);
+        origin = (waterfall ? Vec3(0.0, ledgeHeight, 0.2) : Vec3::Constant(0.2)) + 0.5 * pitch;
+        velocity = waterfall ? Vec3(inletSpeed, 0.0, 0.0) : Vec3::Zero();
+        inlet = {origin, inletSpeed, rows, columns};
+    }
     h = 2.0 * spacing;
-    const double emissionInterval = spacing / inletSpeed;
+    const double emissionInterval = spacing / inlet.speed;
     const double mass = restDensity * spacing * spacing * spacing;
-    const Vec3 origin = waterfall ? Vec3(spacing / 2.0, ledgeHeight + spacing / 2.0, 0.2 + spacing / 2.0)
-                                  : Vec3::Constant(0.2 + spacing / 2.0);
-    const Vec3 velocity = waterfall ? Vec3(inletSpeed, 0.0, 0.0) : Vec3::Zero();
-
     unsigned int nextId = 0;
     std::vector<Particle> particles;
-    for (int x = 0; x < nx; ++x) {
-        for (int y = 0; y < ny; ++y) {
-            for (int z = 0; z < nz && particles.size() < static_cast<size_t>(particleCount); ++z) {
-                const Vec3 position = origin + spacing * Vec3(x, y, z);
-                particles.push_back({position, velocity, mass, nextId++});
-            }
-        }
+    for (int i = 0; i < particleCount; ++i) {
+        const Vec3 cell(i / (rows * columns), (i / columns) % rows, i % columns);
+        particles.push_back({origin + cell.cwiseProduct(pitch), velocity, mass, nextId++});
     }
 
-    std::cout << "Scene: " << scene << ", initial particles: " << particles.size()
+    std::cout << "Scene: " << name << ", initial particles: " << particles.size()
               << ", spacing: " << spacing << " m\n";
+    if (scene == Scene::wave) wave::writeMesh(folder);
     updateDensityAndFactor(particles);
     double time = 0.0;
-    double nextEmission = emissionInterval;
+    double nextEmission = scene == Scene::wave ? 0.0 : emissionInterval;
     size_t frame = 0;
     writeFrame(folder, frame, time, particles);
     while (time < duration) {
         const double target = std::min(++frame / 50.0, duration);
         while (time < target) {
-            if (waterfall && time >= nextEmission) {
-                emitWaterfallLayer(particles, ny, nz, nextId);
+            if (scene != Scene::cube && time >= nextEmission) {
+                emitLayer(particles, inlet, nextId);
                 updateDensityAndFactor(particles);
                 nextEmission = time + emissionInterval;
             }
             SolverInfo densityInfo, divergenceInfo;
-            time += step(particles, densityInfo, divergenceInfo, waterfall, target - time);
+            time += step(particles, densityInfo, divergenceInfo, scene, target - time);
         }
         writeFrame(folder, frame, time, particles);
     }
