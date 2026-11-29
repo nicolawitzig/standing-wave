@@ -11,9 +11,7 @@ imgui.ini
 # SplishSplash 
 reference/scenes/Cache/
 reference/output/
+output/
 
-/build/
-
-# Local simulator playback
-/output/**/ParticleData_Fluid_*.vtk
-/output/**/wave_channel.obj
+# Build artifacts
+build/
