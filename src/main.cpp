@@ -1,3 +1,5 @@
+#include "boundary.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -14,6 +16,11 @@
 #include <polyscope/view.h>
 
 #include "common.h"
+#include "mesh.h"
+#include "simulation.h"
+
+// TODO figure out why this diverges
+constexpr bool UseDensityCorrection = false;
 
 constexpr Scalar Pi = std::numbers::pi_v<Scalar>;
 Scalar g_spacing = 0.1;                       // metres; configured once from the initial particle count
@@ -86,20 +93,6 @@ void emitWaterfallLayer(std::vector<Particle> &particles, const int rows, const 
     }
 }
 
-// cubic-spline kernel, equation 4 in the paper
-Scalar kernel(const Vector3 &r, const Scalar h) {
-    const Scalar q = r.norm() / h;
-
-    // normalization factor for 3 dimensions
-    const Scalar sigma = 8.0 / (std::numbers::pi * h * h * h);
-
-    if (q <= 0.5)
-        return sigma * (1.0 + 6.0 * (q * q * q - q * q));
-    if (q < 1.0)
-        return sigma * 2.0 * std::pow(1.0 - q, 3);
-    return 0.0;
-}
-
 // Gradient with respect to r = x_i - x_j, this is the same as with respect to x_i
 Vector3 kernelGradient(const Vector3 &r, const Scalar h) {
     const Scalar distance = r.norm();
@@ -117,27 +110,76 @@ Vector3 kernelGradient(const Vector3 &r, const Scalar h) {
 void updateDensityAndFactor(std::vector<Particle> &particles) {
     findNeighbors(particles);
     for (Particle &i : particles) {
-        i.density = 0.0;
-        Vector3 gradientSum = Vector3::Zero();
-        Scalar squaredGradientSum = 0.0;
-        for (size_t index : i.neighbors) {
-            const Particle &j = particles[index];
-            const Vector3 r = i.position - j.position;
-            i.density += j.mass * kernel(r, g_h); // includes self contribution
-            const Vector3 gradient = j.mass * kernelGradient(r, g_h);
-            gradientSum += gradient;
-            squaredGradientSum += gradient.squaredNorm();
+        if (UseDensityCorrection) {
+            Vector3 boundaryGradientSum = Vector3::Zero();
+            Vector3 fluidGradientSum = Vector3::Zero();
+            Vector3 boundaryMassGradientSum = Vector3::Zero();
+            Vector3 fluidMassGradientSum = Vector3::Zero();
+            Scalar squaredGradientSum = 0.0;
+
+            i.density = 0.0;
+            for (const size_t index : i.neighbors) {
+                const Particle &j = particles[index];
+                const Vector3 r = i.position - j.position;
+                i.density += j.mass * cubicSplineKernel(r, g_h);
+
+                const Vector3 gradient = kernelGradient(i.position - j.position, g_h);
+                const Vector3 massGradient = j.mass * gradient;
+                if (j.isBoundary) {
+                    boundaryGradientSum += gradient;
+                    boundaryMassGradientSum += massGradient;
+                } else {
+                    fluidGradientSum += gradient;
+                    fluidMassGradientSum += massGradient;
+                    squaredGradientSum += massGradient.squaredNorm();
+                }
+            }
+
+            const Scalar boundaryGradNormSqr = boundaryGradientSum.squaredNorm();
+            const Scalar gamma2 =
+                boundaryGradNormSqr > 1e-12f ? -fluidGradientSum.dot(boundaryGradientSum) / boundaryGradNormSqr : 0;
+
+            if (i.isBoundary) {
+                i.factor = 0.0;
+                i.pressure = 0.0;
+                continue;
+            }
+
+            const Vector3 massGradientSum = fluidMassGradientSum + 2 * gamma2 * boundaryMassGradientSum;
+            const Scalar denominator = massGradientSum.squaredNorm() + squaredGradientSum;
+            // Isolated particles cannot support a pressure correction.
+            i.factor = denominator > 1e-12f ? i.density * i.density / denominator : 0.0;
+        } else {
+            Vector3 gradientSum = Vector3::Zero();
+            Scalar squaredGradientSum = 0.0;
+
+            i.density = 0.0;
+            for (const size_t index : i.neighbors) {
+                const Particle &j = particles[index];
+                const Vector3 r = i.position - j.position;
+                i.density += j.mass * cubicSplineKernel(r, g_h);
+
+                const Vector3 gradient = kernelGradient(i.position - j.position, g_h);
+                const Vector3 massGradient = j.mass * gradient;
+                gradientSum += gradient;
+                squaredGradientSum += massGradient.squaredNorm();
+
+                if (i.isBoundary) {
+                    continue;
+                }
+
+                // Isolated particles cannot support a pressure correction.
+                const Scalar denominator = gradientSum.squaredNorm() + squaredGradientSum;
+                i.factor = denominator > 1e-12f ? i.density * i.density / denominator : 0.0;
+            }
         }
-        const Scalar denominator = gradientSum.squaredNorm() + squaredGradientSum;
-        // Isolated particles cannot support a pressure correction.
-        i.factor = denominator > 1e-12 ? i.density * i.density / denominator : 0.0;
     }
 }
 
 // positive means neighbours are moving together (compression), Equation 80.
 Scalar densityRate(const Particle &i, const std::vector<Particle> &particles) {
     Scalar rate = 0.0;
-    for (size_t index : i.neighbors) {
+    for (const size_t index : i.neighbors) {
         const Particle &j = particles[index];
         rate += j.mass * (i.velocity - j.velocity).dot(kernelGradient(i.position - j.position, g_h));
     }
@@ -161,7 +203,11 @@ SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, cons
     while (true) {
         info.error = 0.0;
         // Compute ALL pressures before changing ANY velocity.
+        Scalar numFluidParticles = 0;
         for (Particle &i : particles) {
+            if (i.isBoundary)
+                continue;
+
             const Scalar rate = densityRate(i, particles);
             const Scalar residual = correctDensity ? i.density + dt * rate - RestDensity // Equation 82
                                                    : rate;                               // Equation 80
@@ -170,8 +216,10 @@ SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, cons
             info.error += error / RestDensity;
             const Scalar scale = correctDensity ? dt * dt : dt;
             i.pressure = error * i.factor / scale; // Equation 81 or 79
+
+            ++numFluidParticles;
         }
-        info.error /= particles.size();
+        info.error /= numFluidParticles;
         if (info.iterations >= minIterations && info.error <= tolerance)
             break;
         if (info.iterations >= MaxIterations)
@@ -180,13 +228,51 @@ SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, cons
         // Symmetric pressure gradient. Pressures and positions are fixed here,
         // so each velocity can be updated without affecting another correction.
         for (Particle &i : particles) {
+            if (i.isBoundary)
+                continue;
+
             Vector3 acceleration = Vector3::Zero();
-            for (size_t index : i.neighbors) {
-                const Particle &j = particles[index];
-                acceleration -= j.mass * (i.pressure / (i.density * i.density) + j.pressure / (j.density * j.density)) *
-                                kernelGradient(i.position - j.position, g_h);
+
+            if (UseDensityCorrection) {
+                Vector3 boundaryGradientSum = Vector3::Zero();
+                Vector3 boundaryMassGradientSum = Vector3::Zero();
+                Vector3 fluidGradientSum = Vector3::Zero();
+                for (const size_t index : i.neighbors) {
+                    const Particle &j = particles[index];
+                    const Vector3 gradient = kernelGradient(i.position - j.position, g_h);
+                    if (j.isBoundary) {
+                        boundaryGradientSum += gradient;
+                        boundaryMassGradientSum += j.mass * gradient;
+                    } else {
+                        fluidGradientSum += gradient;
+                        acceleration -= j.mass *
+                                        (i.pressure / (i.density * i.density) + j.pressure / (j.density * j.density)) *
+                                        gradient;
+                    }
+                }
+
+                const Scalar boundaryGradNormSqr = boundaryGradientSum.squaredNorm();
+                const Scalar gamma2 =
+                    boundaryGradNormSqr > 1e-12 ? -fluidGradientSum.dot(boundaryGradientSum) / boundaryGradNormSqr : 0;
+                acceleration -= gamma2 * i.pressure * 2 * boundaryMassGradientSum / (i.density * i.density);
+            } else {
+                for (const size_t index : i.neighbors) {
+                    const Particle &j = particles[index];
+                    const Vector3 gradient = kernelGradient(i.position - j.position, g_h);
+                    acceleration -= j.mass *
+                                    (i.pressure / (i.density * i.density) + j.pressure / (j.density * j.density)) *
+                                    gradient;
+                }
             }
+
             i.velocity += dt * acceleration;
+
+            if (!acceleration.allFinite()) {
+                std::cout << "Invalid acceleration\n";
+            }
+            if (i.velocity.norm() > 1e5) {
+                std::cout << "Invalid velocity" << std::endl;
+            }
         }
         ++info.iterations;
     }
@@ -212,19 +298,27 @@ Scalar step(
     std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, const bool waterfall
 ) {
     Scalar maxSpeed = 0.0;
-    for (Particle &particle : particles) {
-        particle.acceleration = Vector3(0.0, -9.81, 0.0);
-        for (const size_t index : particle.neighbors) {
-            const Particle &neighbor = particles[index];
-            const Vector3 r = particle.position - neighbor.position;
+    for (Particle &i : particles) {
+        if (i.isBoundary)
+            continue;
+
+        i.acceleration = Vector3(0.0, -9.81, 0.0);
+        // i.acceleration = Vector3(0.0, 0.0, 0.0);
+        for (const size_t index : i.neighbors) {
+            const Particle &j = particles[index];
+            if (j.isBoundary)
+                continue;
+
+            const Vector3 r = i.position - j.position;
             const Scalar distance = r.norm();
             if (distance == 0.0 || distance >= g_h)
                 continue;
             // Viscosity coefficient times the velocity Laplacian (Equation 23).
-            particle.acceleration -= 2.0 * Viscosity * (neighbor.mass / neighbor.density) *
-                                     (particle.velocity - neighbor.velocity) * kernelGradient(r, g_h).norm() / distance;
+            i.acceleration -= 2.0 * Viscosity * (j.mass / j.density) * (i.velocity - j.velocity) *
+                              kernelGradient(r, g_h).norm() / distance;
         }
-        maxSpeed = std::max(maxSpeed, (particle.velocity + MaxDt * particle.acceleration).norm());
+        maxSpeed = std::max(maxSpeed, (i.velocity + MaxDt * i.acceleration).norm());
+        // std::cout << maxSpeed << "\n";
     }
     // use CFL heuristic to estimate the simulation time step, Equation 33
     const Scalar dt = maxSpeed > 0.0 ? std::min<Scalar>(MaxDt, 0.4 * g_spacing / maxSpeed) : MaxDt;
@@ -233,26 +327,43 @@ Scalar step(
 
     densityInfo = solvePressure(particles, dt, true); // Algorithm 5, constant density solver
     for (Particle &i : particles) {
-        const Scalar oldHeight = i.position.y();
         i.position += dt * i.velocity;
-
-        // simple boundary model, implementing box and waterfall example
-        collideWithBox(i);
-        // One-sided platform: catch particles crossing its top from above.
-        // Past the edge they fall freely; particles underneath are not lifted.
-        const Scalar contactHeight = LedgeHeight + g_spacing / 2.0;
-        if (waterfall && i.position.x() <= LedgeEnd && oldHeight >= contactHeight && i.position.y() < contactHeight) {
-            i.position.y() = contactHeight;
-            i.velocity.y() = std::max<Scalar>(i.velocity.y(), 0.0);
-        }
-    }
-    if (waterfall) {
-        // remove particles that have reached the floor.
-        std::erase_if(particles, [](const Particle &p) { return p.position.y() <= g_spacing / 2.0; });
     }
     updateDensityAndFactor(particles);
     divergenceInfo = solvePressure(particles, dt, false); // Algorithm 4, divergence-free solver
     return dt;
+}
+
+std::vector<Particle> setupBox() {
+    Mesh mesh;
+    mesh.vertices.resize(8, Eigen::NoChange);
+    mesh.vertices <<
+        // clang-format off
+        Eigen::RowVector3<Scalar>(0, 0, 0),
+        Eigen::RowVector3<Scalar>(0, 0, BoxSize),
+        Eigen::RowVector3<Scalar>(0, BoxSize, 0),
+        Eigen::RowVector3<Scalar>(0, BoxSize, BoxSize),
+        Eigen::RowVector3<Scalar>(BoxSize, 0, 0),
+        Eigen::RowVector3<Scalar>(BoxSize, 0, BoxSize),
+        Eigen::RowVector3<Scalar>(BoxSize, BoxSize, 0),
+        Eigen::RowVector3<Scalar>(BoxSize, BoxSize, BoxSize);
+    mesh.faces.resize(10, Eigen::NoChange);
+    mesh.faces <<
+        Eigen::RowVector3i(0, 1, 2),
+        Eigen::RowVector3i(3, 2, 1),
+        Eigen::RowVector3i(0, 4, 1),
+        Eigen::RowVector3i(5, 1, 4),
+        Eigen::RowVector3i(0, 2, 4),
+        Eigen::RowVector3i(6, 4, 2),
+        Eigen::RowVector3i(7, 5, 6),
+        Eigen::RowVector3i(4, 6, 5),
+        // Eigen::RowVector3i(7, 6, 3),
+        // Eigen::RowVector3i(2, 3, 6),
+        Eigen::RowVector3i(7, 3, 5),
+        Eigen::RowVector3i(1, 5, 3);
+    // clang-format on
+
+    return sampleBoundary(mesh, g_spacing / 2, g_h, RestDensity);
 }
 
 int main(const int argc, char **argv) {
@@ -296,6 +407,8 @@ int main(const int argc, char **argv) {
             }
         }
     }
+    std::vector boundaryParticles = setupBox();
+    particles.insert(particles.end(), boundaryParticles.begin(), boundaryParticles.end());
 
     std::cout << "Scene: " << scene << ", initial particles: " << particles.size() << ", spacing: " << g_spacing
               << " m\n";
