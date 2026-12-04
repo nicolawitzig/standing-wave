@@ -16,7 +16,7 @@ public:
     CubicKernel(double particleRadius, double smoothingFactor=2.0):
         h_(smoothingFactor*particleRadius),
         R_(2*h_),
-        sigma_(8.0 / (M_PI * std::pow(R_, 3)))
+        sigma_(8.0 / (3.141592653589793 * std::pow(R_, 3)))
     {}
 
     double smoothingLength() const{

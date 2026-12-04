@@ -1,6 +1,9 @@
 #include "wave_channel.h"
+#include "src/pressure/gpu.h"
 #include <Eigen/Core>
+#include <omp.h>
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
@@ -9,9 +12,9 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
-using Vec3 = Eigen::Vector3d;
 constexpr double pi = 3.141592653589793;
 double spacing = 0.1;                  // metres; configured once from the initial particle count
 constexpr double restDensity = 1000.0;  // kg / m^3
@@ -29,22 +32,28 @@ constexpr double inletSpeed = 0.7;     // metres per second
 enum class Scene { cube, waterfall, wave };
 Vec3 domainSize = Vec3::Constant(boxSize);
 
-struct Particle {
-    Vec3 position;
-    Vec3 velocity;
-    double mass;
-    unsigned int id;
-    double density = 0.0;
-    double pressure = 0.0;
-    double factor = 0.0;                // k_i in Equation 79
-    Vec3 acceleration = Vec3::Zero();
-    std::vector<size_t> neighbors;      // indices into particles, including this particle
+// Amortize OpenMP scheduling and barriers on small particle sets.
+int workerCount(size_t particleCount) {
+    constexpr size_t particlesPerWorker = 128;
+    const size_t workers = std::max(size_t{1}, particleCount / particlesPerWorker);
+    return static_cast<int>(std::min<size_t>(workers, omp_get_max_threads()));
+}
+
+// Compact hashing (Ihmsen et al., section 4.5): grid keys index a compact list of occupied cells.
+class NeighborSearch {
+    struct Cell {
+        Eigen::Vector3i coordinates;
+        std::vector<size_t> particles;
+    };
+    std::unordered_map<size_t, size_t> slotByKey;
+    std::vector<Cell> cells;
+
+public:
+    void findNeighbors(std::vector<Particle>& particles);
 };
 
-// Neighborhood Search, cells of width h, search the current cell and all neighbours (also diagonal so total 26).
-void findNeighbors(std::vector<Particle>& particles) {
+void NeighborSearch::findNeighbors(std::vector<Particle>& particles) {
     const Eigen::Vector3i n = (domainSize / h).array().ceil().cast<int>();
-    std::vector<std::vector<size_t>> cells(static_cast<size_t>(n.x()) * n.y() * n.z());
     auto cellOf = [&n](const Vec3& position) -> Eigen::Vector3i {
         return (position / h).array().floor().cast<int>().max(0).min(n.array() - 1);
     };
@@ -52,24 +61,49 @@ void findNeighbors(std::vector<Particle>& particles) {
         return (static_cast<size_t>(x) * n.y() + y) * n.z() + z;
     };
 
-    // Put every particle index into one grid cell.
+    // Reuse cell storage across steps. Only slots assigned during this rebuild are active.
+    slotByKey.clear();
     for (size_t j = 0; j < particles.size(); ++j) {
-        const auto cell = cellOf(particles[j].position);
-        cells[cellIndex(cell.x(), cell.y(), cell.z())].push_back(j);
+        const auto coord = cellOf(particles[j].position);
+        const size_t key = cellIndex(coord.x(), coord.y(), coord.z());
+        const auto [entry, inserted] = slotByKey.try_emplace(key, slotByKey.size());
+        const size_t slot = entry->second;
+        if (inserted) {
+            if (slot == cells.size()) cells.emplace_back();
+            cells[slot].coordinates = coord;
+            cells[slot].particles.clear();
+        }
+        cells[slot].particles.push_back(j);
     }
 
-    for (Particle& i : particles) {
-        i.neighbors.clear();
-        const auto cell = cellOf(i.position);
-        for (int x = cell.x() - 1; x <= cell.x() + 1; ++x) {
-            for (int y = cell.y() - 1; y <= cell.y() + 1; ++y) {
-                for (int z = cell.z() - 1; z <= cell.z() + 1; ++z) {
-                    if (x < 0 || y < 0 || z < 0 || x >= n.x() || y >= n.y() || z >= n.z()) continue;
-                    for (size_t j : cells[cellIndex(x, y, z)]) {
-                        // Nearby cells are only candidates; enforce the spherical support.
-                        if ((i.position - particles[j].position).squaredNorm() < h * h)
-                            i.neighbors.push_back(j);
-                    }
+    // The grid is read-only here. Each occupied cell owns its particles' neighbor lists.
+    const int workers = workerCount(particles.size());
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+    for (std::ptrdiff_t slot = 0; slot < static_cast<std::ptrdiff_t>(slotByKey.size()); ++slot) {
+        const Cell& cell = cells[slot];
+        const auto& coord = cell.coordinates;
+        // All particles in this cell share the same 3 x 3 x 3 stencil.
+        std::array<size_t, 27> candidateSlots;
+        size_t count = 0;
+        const Eigen::Vector3i first = (coord.array() - 1).max(0);
+        const Eigen::Vector3i last = (coord.array() + 1).min(n.array() - 1);
+        for (int x = first.x(); x <= last.x(); ++x) {
+            for (int y = first.y(); y <= last.y(); ++y) {
+                for (int z = first.z(); z <= last.z(); ++z) {
+                    const auto entry = slotByKey.find(cellIndex(x, y, z));
+                    if (entry != slotByKey.end()) candidateSlots[count++] = entry->second;
+                }
+            }
+        }
+
+        for (size_t index : cell.particles) {
+            Particle& i = particles[index];
+            i.neighbors.clear();
+            for (size_t k = 0; k < count; ++k) {
+                for (size_t j : cells[candidateSlots[k]].particles) {
+                    // Strict spherical support, including the particle itself.
+                    if ((i.position - particles[j].position).squaredNorm() < h * h)
+                        i.neighbors.push_back(j);
                 }
             }
         }
@@ -123,9 +157,13 @@ Vec3 kernelGradient(const Vec3& r, double h) {
 }
 
 // Rebuild after motion, emission, or removal; reuse neighbours during pressure solves.
-void updateDensityAndFactor(std::vector<Particle>& particles) {
-    findNeighbors(particles);
-    for (Particle& i : particles) {
+void updateDensityAndFactor(std::vector<Particle>& particles, NeighborSearch& search) {
+    gpuPressure().invalidateGeometry();
+    search.findNeighbors(particles);
+    const int workers = workerCount(particles.size());
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+    for (std::ptrdiff_t particleIndex = 0; particleIndex < static_cast<std::ptrdiff_t>(particles.size()); ++particleIndex) {
+        Particle& i = particles[particleIndex];
         i.density = 0.0;
         Vec3 gradientSum = Vec3::Zero();
         double squaredGradientSum = 0.0;
@@ -154,39 +192,42 @@ double densityRate(const Particle& i, const std::vector<Particle>& particles) {
     return rate;
 }
 
-struct SolverInfo {
-    int iterations = 0;
-    double error = 0.0; // mean positive residual divided by restDensity
-};
-
 // Algorithms 5 and 4 share the correction loop, only their source term differs,
 // correctDensity bool switches between the algorithms , true => predicted density error, false => density time derivative.
-SolverInfo solvePressure(std::vector<Particle>& particles, double dt, bool correctDensity) {
+SolverInfo solvePressureCPU(std::vector<Particle>& particles, double dt, bool correctDensity) {
     SolverInfo info;
     if (particles.empty()) return info;
     const int minIterations = correctDensity ? 2 : 1;
     const double tolerance = correctDensity ? densityTolerance : divergenceTolerance;
+    const int workers = workerCount(particles.size());
+    std::vector<double> normalizedErrors(particles.size());
     while (true) {
-        info.error = 0.0;
         // Compute ALL pressures before changing ANY velocity.
-        for (Particle& i : particles) {
+        #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+        for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(particles.size()); ++index) {
+            Particle& i = particles[index];
             const double rate = densityRate(i, particles);
             const double residual = correctDensity
                 ? i.density + dt * rate - restDensity // Equation 82
                 : rate;                              // Equation 80
             // Free-surface choice: correct compression only, avoiding attraction.
             const double error = std::max(residual, 0.0);
-            info.error += error / restDensity;
+            normalizedErrors[index] = error / restDensity;
             const double scale = correctDensity ? dt * dt : dt;
             i.pressure = error * i.factor / scale; // Equation 81 or 79
         }
+        // Preserve the serial summation order for the convergence decision.
+        info.error = 0.0;
+        for (double error : normalizedErrors) info.error += error;
         info.error /= particles.size();
         if (info.iterations >= minIterations && info.error <= tolerance) break;
         if (info.iterations >= maxIterations) break; // report residual even if unsolved
 
         // Symmetric pressure gradient. Pressures and positions are fixed here,
         // so each velocity can be updated without affecting another correction.
-        for (Particle& i : particles) {
+        #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+        for (std::ptrdiff_t particleIndex = 0; particleIndex < static_cast<std::ptrdiff_t>(particles.size()); ++particleIndex) {
+            Particle& i = particles[particleIndex];
             Vec3 acceleration = Vec3::Zero();
             for (size_t index : i.neighbors) {
                 const Particle& j = particles[index];
@@ -200,6 +241,16 @@ SolverInfo solvePressure(std::vector<Particle>& particles, double dt, bool corre
         ++info.iterations;
     }
     return info;
+}
+
+// Both DFSPH solves (Algorithms 4 and 5) use the same backend.
+SolverInfo solvePressure(std::vector<Particle>& particles, double dt, bool correctDensity) {
+    SolverInfo info;
+    if (particles.empty()) return info;
+    if (gpuPressure().solve(particles, h, dt, restDensity, correctDensity,
+                            correctDensity ? densityTolerance : divergenceTolerance, maxIterations, info))
+        return info;
+    return solvePressureCPU(particles, dt, correctDensity);
 }
 
 // Simple collision approximation, reset velocities pushing particles out through the border
@@ -218,9 +269,11 @@ void collideWithBox(Particle& i) {
 
 // Algorithm 6. Returns the time advanced by this step.
 double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInfo& divergenceInfo,
-            Scene scene, double remaining) {
-    double maxSpeed = 0.0;
-    for (Particle& i : particles) {
+            Scene scene, double remaining, NeighborSearch& search) {
+    const int workers = workerCount(particles.size());
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+    for (std::ptrdiff_t particleIndex = 0; particleIndex < static_cast<std::ptrdiff_t>(particles.size()); ++particleIndex) {
+        Particle& i = particles[particleIndex];
         i.acceleration = Vec3(0.0, -9.81, 0.0);
         for (size_t index : i.neighbors) {
             const Particle& j = particles[index];
@@ -231,8 +284,10 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
             i.acceleration -= 2.0 * viscosity * (j.mass / j.density)
                 * (i.velocity - j.velocity) * kernelGradient(r, h).norm() / distance;
         }
-        maxSpeed = std::max(maxSpeed, (i.velocity + maxDt * i.acceleration).norm());
     }
+    double maxSpeed = 0.0;
+    for (const Particle& i : particles)
+        maxSpeed = std::max(maxSpeed, (i.velocity + maxDt * i.acceleration).norm());
     // use CFL heuristic to estimate the sumulation time step, Equation 33
     const double cflDt = maxSpeed > 0.0 ? std::min(maxDt, 0.4 * spacing / maxSpeed) : maxDt;
     // Split the last two steps evenly to avoid a tiny residual time step.
@@ -240,7 +295,9 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
     for (Particle& i : particles) i.velocity += dt * i.acceleration;
 
     densityInfo = solvePressure(particles, dt, true); // Algorithm 5, constant density solver
-    for (Particle& i : particles) {
+    #pragma omp parallel for schedule(static) num_threads(workers) if(workers > 1)
+    for (std::ptrdiff_t index = 0; index < static_cast<std::ptrdiff_t>(particles.size()); ++index) {
+        Particle& i = particles[index];
         // Prescribe the feed velocity across the first wave inlet layer.
         if (scene == Scene::wave && i.position.x() < 1.5 * spacing)
             i.velocity = Vec3(wave::inletSpeed, 0.0, 0.0);
@@ -267,7 +324,7 @@ double step(std::vector<Particle>& particles, SolverInfo& densityInfo, SolverInf
             return p.position.y() <= spacing / 2.0;
         }), particles.end());
     }
-    updateDensityAndFactor(particles);
+    updateDensityAndFactor(particles, search);
     divergenceInfo = solvePressure(particles, dt, false); // Algorithm 4, divergence-free solver
     return dt;
 }
@@ -336,6 +393,7 @@ int main(int argc, char** argv) try {
         }
     }
 
+    gpuPressure(); // Select the device before writing any output.
     const std::filesystem::path folder = argv[2];
     std::filesystem::create_directories(folder);
     if (!std::filesystem::is_empty(folder)) {
@@ -387,7 +445,8 @@ int main(int argc, char** argv) try {
     std::cout << "Scene: " << name << ", initial particles: " << particles.size()
               << ", spacing: " << spacing << " m\n";
     if (scene == Scene::wave) wave::writeMesh(folder);
-    updateDensityAndFactor(particles);
+    NeighborSearch search;
+    updateDensityAndFactor(particles, search);
     double time = 0.0;
     double nextEmission = scene == Scene::wave ? 0.0 : emissionInterval;
     size_t frame = 0;
@@ -401,11 +460,11 @@ int main(int argc, char** argv) try {
         while (time < target) {
             if (scene != Scene::cube && time >= nextEmission) {
                 emitLayer(particles, inlet, nextId);
-                updateDensityAndFactor(particles);
+                updateDensityAndFactor(particles, search);
                 nextEmission = time + emissionInterval;
             }
             SolverInfo densityInfo, divergenceInfo;
-            time += step(particles, densityInfo, divergenceInfo, scene, target - time);
+            time += step(particles, densityInfo, divergenceInfo, scene, target - time, search);
         }
         writeFrame(folder, frame, time, particles);
     }

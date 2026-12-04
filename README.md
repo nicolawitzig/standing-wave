@@ -30,3 +30,26 @@ python tools/view_vtk.py output/wave-5m
 The ramp starts dry, so to see a wave you need about 7 simulated seconds. The viewer
 loads the bed and outlet weir from `wave_channel.obj` alongside the frames.
 The profile, width, inlet and tailwater settings are in `wave_channel.h`.
+
+## Pressure solver device
+
+The simulator selects a GPU at startup and prints its name. macOS builds use
+Metal. Windows and Linux builds use OpenCL on a GPU with a compatible 1.2
+driver. For OpenCL builds, install the Khronos OpenCL headers before configuring
+CMake, or set `SPH_OPENCL_INCLUDE_DIR` to the directory containing `CL/cl.h`.
+If GPU support is unavailable, automatic mode runs both solves on the OpenMP CPU
+backend. To build a CPU-only executable, configure with `-DSPH_ENABLE_GPU=OFF`.
+
+Existing scene commands use automatic selection. Set `SPH_PRESSURE_BACKEND` to
+`cpu` for the double-precision reference or `gpu` to require hardware execution
+and report any error. For example, on macOS or Linux:
+
+```sh
+SPH_PRESSURE_BACKEND=gpu ./build/sph 7 output/wave-gpu wave 23040
+```
+
+In Windows PowerShell, set `$env:SPH_PRESSURE_BACKEND = "gpu"` before running
+the executable. GPU pressure calculations use single precision; VTK output
+keeps its original format. Neighbour search, integration and output run on the
+CPU. To compare short CPU and GPU trajectories using the viewer's Python
+environment, run `python tools/check_pressure_backends.py ./build/sph`.
