@@ -1,0 +1,14 @@
+---
+BasedOnStyle: Microsoft
+AlignAfterOpenBracket: true
+BreakAfterOpenBracketBracedList: true
+BreakAfterOpenBracketFunction: true
+BreakBeforeCloseBracketBracedList: true
+BreakBeforeCloseBracketFunction: true
+AlignArrayOfStructures: Right
+AllowAllArgumentsOnNextLine: false
+BinPackArguments: false
+BinPackParameters: OnePerLine
+BreakBeforeBraces: Attach
+BreakBeforeTemplateCloser: true
+BreakTemplateDeclarations: Yes
