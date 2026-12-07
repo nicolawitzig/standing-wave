@@ -16,6 +16,7 @@
 #include <polyscope/view.h>
 
 #include "common.h"
+#include "gpu_pressure/gpu.h"
 #include "mesh.h"
 #include "simulation.h"
 
@@ -35,42 +36,6 @@ constexpr Scalar BoxSize = 1.2;      // metres, same extent along each axis
 constexpr Scalar LedgeHeight = 0.65; // waterfall platform, metres
 constexpr Scalar LedgeEnd = 0.45;    // water flows toward +x, then falls here
 constexpr Scalar InletSpeed = 0.7;   // metres per second
-
-// Neighborhood Search, cells of width h, search the current cell and all neighbours (also diagonal so total 26).
-void findNeighbors(std::vector<Particle> &particles) {
-    const int n = static_cast<int>(std::ceil(BoxSize / g_h)); // cells along each axis
-    std::vector<std::vector<size_t>> cells(n * n * n);
-    auto coordinate = [n](const Scalar position) {
-        return std::clamp(static_cast<int>(std::floor(position / g_h)), 0, n - 1);
-    };
-    auto cellIndex = [n](const int x, const int y, const int z) { return (x * n + y) * n + z; };
-
-    // Put every particle index into one grid cell.
-    for (size_t j = 0; j < particles.size(); ++j) {
-        const Vector3 &p = particles[j].position;
-        cells[cellIndex(coordinate(p.x()), coordinate(p.y()), coordinate(p.z()))].push_back(j);
-    }
-
-    for (Particle &i : particles) {
-        i.neighbors.clear();
-        const int cx = coordinate(i.position.x());
-        const int cy = coordinate(i.position.y());
-        const int cz = coordinate(i.position.z());
-        for (int x = cx - 1; x <= cx + 1; ++x) {
-            for (int y = cy - 1; y <= cy + 1; ++y) {
-                for (int z = cz - 1; z <= cz + 1; ++z) {
-                    if (x < 0 || y < 0 || z < 0 || x >= n || y >= n || z >= n)
-                        continue;
-                    for (size_t j : cells[cellIndex(x, y, z)]) {
-                        // Nearby cells are only candidates; enforce the spherical support.
-                        if ((i.position - particles[j].position).squaredNorm() < g_h * g_h)
-                            i.neighbors.push_back(j);
-                    }
-                }
-            }
-        }
-    }
-}
 
 // inlet layer for waterfall example
 void emitWaterfallLayer(std::vector<Particle> &particles, const int rows, const int columns) {
@@ -107,8 +72,9 @@ Vector3 kernelGradient(const Vector3 &r, const Scalar h) {
 }
 
 // Rebuild after motion, emission, or removal; reuse neighbours during pressure solves.
-void updateDensityAndFactor(std::vector<Particle> &particles) {
-    findNeighbors(particles);
+void updateDensityAndFactor(std::vector<Particle> &particles, NeighborSearch &search) {
+    gpuPressure().invalidateGeometry();
+    search.findNeighbors(particles, g_h);
     for (Particle &i : particles) {
         if (UseDensityCorrection) {
             Vector3 boundaryGradientSum = Vector3::Zero();
@@ -186,24 +152,23 @@ Scalar densityRate(const Particle &i, const std::vector<Particle> &particles) {
     return rate;
 }
 
-struct SolverInfo {
-    int iterations = 0;
-    Scalar error = 0.0; // mean positive residual divided by restDensity
-};
-
 // Algorithms 5 and 4 share the correction loop, only their source term differs,
 // correctDensity bool switches between the algorithms , true => predicted density error, false => density time
 // derivative.
-SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, const bool correctDensity) {
+SolverInfo solvePressureCPU(std::vector<Particle> &particles, const Scalar dt, const bool correctDensity) {
     SolverInfo info;
     if (particles.empty())
         return info;
+
+    const int workers = workerCount(particles.size());
+
     const int minIterations = correctDensity ? 2 : 1;
     const Scalar tolerance = correctDensity ? DensityTolerance : DivergenceTolerance;
     while (true) {
         info.error = 0.0;
         // Compute ALL pressures before changing ANY velocity.
         Scalar numFluidParticles = 0;
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
         for (Particle &i : particles) {
             if (i.isBoundary)
                 continue;
@@ -227,6 +192,7 @@ SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, cons
 
         // Symmetric pressure gradient. Pressures and positions are fixed here,
         // so each velocity can be updated without affecting another correction.
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
         for (Particle &i : particles) {
             if (i.isBoundary)
                 continue;
@@ -293,11 +259,35 @@ void collideWithBox(Particle &i) {
     }
 }
 
+// Both DFSPH solves (Algorithms 4 and 5) use the same backend.
+SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, bool correctDensity) {
+    SolverInfo info;
+    if (particles.empty())
+        return info;
+#ifdef SPH_GPU
+    if (gpuPressure().solve(
+            particles,
+            g_h,
+            dt,
+            RestDensity,
+            correctDensity,
+            correctDensity ? DensityTolerance : DivergenceTolerance,
+            MaxIterations,
+            info
+        ))
+        return info;
+#endif
+    return solvePressureCPU(particles, dt, correctDensity);
+}
+
 // Algorithm 6. Returns the time advanced by this step.
 Scalar step(
-    std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, const bool waterfall
+    std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, NeighborSearch &search
 ) {
+    int workers = workerCount(particles.size());
+
     Scalar maxSpeed = 0.0;
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
     for (Particle &i : particles) {
         if (i.isBoundary)
             continue;
@@ -329,12 +319,12 @@ Scalar step(
     for (Particle &i : particles) {
         i.position += dt * i.velocity;
     }
-    updateDensityAndFactor(particles);
+    updateDensityAndFactor(particles, search);
     divergenceInfo = solvePressure(particles, dt, false); // Algorithm 4, divergence-free solver
     return dt;
 }
 
-std::vector<Particle> setupBox() {
+std::vector<Particle> setupBox(NeighborSearch &search) {
     Mesh mesh;
     mesh.vertices.resize(8, Eigen::NoChange);
     mesh.vertices <<
@@ -363,7 +353,7 @@ std::vector<Particle> setupBox() {
         Eigen::RowVector3i(1, 5, 3);
     // clang-format on
 
-    return sampleBoundary(mesh, g_spacing / 2, g_h, RestDensity);
+    return sampleBoundary(mesh, g_spacing / 2, g_h, RestDensity, search);
 }
 
 int main(const int argc, char **argv) {
@@ -373,7 +363,7 @@ int main(const int argc, char **argv) {
         return 1;
     }
     const bool waterfall = scene == "waterfall";
-    size_t particleCount = waterfall ? 128 : 512;
+    size_t particleCount = waterfall ? 128 : 2048;
     if (argc == 3) {
         const std::string input = argv[2];
         const auto result = std::from_chars(input.data(), input.data() + input.size(), particleCount);
@@ -407,12 +397,16 @@ int main(const int argc, char **argv) {
             }
         }
     }
-    std::vector boundaryParticles = setupBox();
+    NeighborSearch search;
+    std::vector boundaryParticles = setupBox(search);
     particles.insert(particles.end(), boundaryParticles.begin(), boundaryParticles.end());
 
     std::cout << "Scene: " << scene << ", initial particles: " << particles.size() << ", spacing: " << g_spacing
               << " m\n";
-    updateDensityAndFactor(particles);
+
+    // TODO emitted particles should be inserted accordingly
+    std::ranges::sort(particles, {}, &Particle::isBoundary);
+    updateDensityAndFactor(particles, search);
     std::vector<Vector3> positions;
     std::vector<Scalar> densities;
     for (const Particle &p : particles) {
@@ -471,10 +465,10 @@ int main(const int argc, char **argv) {
         for (int s = 0; s < steps; ++s) {
             if (waterfall && time >= nextEmission) {
                 emitWaterfallLayer(particles, ny, nz);
-                updateDensityAndFactor(particles); // new neighbours change both quantities
+                updateDensityAndFactor(particles, search); // new neighbours change both quantities
                 nextEmission = time + emissionInterval;
             }
-            time += step(particles, densityInfo, divergenceInfo, waterfall);
+            time += step(particles, densityInfo, divergenceInfo, search);
         }
 
         // Algorithm 6 already reconstructed densities at the displayed positions.

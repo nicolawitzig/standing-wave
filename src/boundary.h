@@ -2,7 +2,9 @@
 
 #include <vector>
 
-#include "common.h"
 #include "mesh.h"
+#include "simulation.h"
 
-std::vector<Particle> sampleBoundary(const Mesh &mesh, Scalar radius, Scalar kernelRadius, Scalar restDensity);
+std::vector<Particle> sampleBoundary(
+    const Mesh &mesh, Scalar radius, Scalar kernelRadius, Scalar restDensity, NeighborSearch &search
+);

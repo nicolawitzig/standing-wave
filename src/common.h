@@ -4,21 +4,19 @@
 
 using Scalar = float;
 using Vector3 = Eigen::Vector3<Scalar>;
+using Vector3i = Eigen::Vector3i;
 using MatrixX3 = Eigen::MatrixX3<Scalar>;
 using MatrixX3i = Eigen::MatrixX3i;
 
-struct Particle {
-    [[nodiscard]] Particle(Vector3 position, Vector3 velocity, const Scalar mass, const bool isBoundary = false)
-        : position(std::move(position)), velocity(std::move(velocity)), mass(mass), isBoundary(isBoundary) {
-    }
-
-    Vector3 position;
-    Vector3 velocity;
-    Scalar mass;
-    Scalar density = 0.0;
-    Scalar pressure = 0.0;
-    Scalar factor = 0.0; // k_i in Equation 79
-    bool isBoundary;
-    Vector3 acceleration = Vector3::Zero();
-    std::vector<size_t> neighbors; // indices into particles, including this particle
-};
+#ifdef _OPENMP
+// Amortize OpenMP scheduling and barriers on small particle sets.
+inline size_t workerCount(const size_t particleCount) {
+    constexpr size_t particlesPerWorker = 128;
+    const size_t workers = std::max(size_t{1}, particleCount / particlesPerWorker);
+    return static_cast<int>(std::min<size_t>(workers, omp_get_max_threads()));
+}
+#else
+inline size_t workerCount(const size_t particleCount) {
+    return 1;
+}
+#endif

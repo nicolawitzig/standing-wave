@@ -5,7 +5,7 @@
 #include <igl/blue_noise.h>
 
 std::vector<Particle> sampleBoundary(
-    const Mesh &mesh, const Scalar radius, const Scalar kernelRadius, const Scalar restDensity
+    const Mesh &mesh, const Scalar radius, const Scalar kernelRadius, const Scalar restDensity, NeighborSearch &search
 ) {
     MatrixX3 barycentric;
     Eigen::VectorXi faceIndices;
@@ -17,10 +17,11 @@ std::vector<Particle> sampleBoundary(
         particles.push_back(Particle(pos, Vector3::Zero(), 0, true));
     }
 
-    // TODO neighborhood search
+    search.findNeighbors(particles, kernelRadius);
     for (Particle &particle : particles) {
         Scalar kernelSum = 0;
-        for (const Particle &neighbor : particles) {
+        for (const size_t j : particle.neighbors) {
+            const Particle &neighbor = particles.at(j);
             kernelSum += cubicSplineKernel(particle.position - neighbor.position, kernelRadius);
         }
 

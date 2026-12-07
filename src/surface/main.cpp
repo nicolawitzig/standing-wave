@@ -9,13 +9,13 @@
 #include <vector>
 
 // Your pipeline
-#include "vtk_reader.h"
+#include "field.h"
 #include "grid.h"
 #include "kernel.h"
-#include "field.h"
 #include "marching_cubes.h"
 #include "mesh.h"
 #include "mesh_writer.h"
+#include "vtk_reader.h"
 
 namespace fs = std::filesystem;
 
@@ -23,33 +23,31 @@ namespace fs = std::filesystem;
 // Natural sorting: frame_2.vtk comes before frame_10.vtk
 // ------------------------------------------------------------
 
-bool naturalLess(const std::string& a, const std::string& b)
-{
+bool naturalLess(const std::string &a, const std::string &b) {
     std::size_t i = 0;
     std::size_t j = 0;
 
     while (i < a.size() && j < b.size()) {
 
-        if (std::isdigit(static_cast<unsigned char>(a[i])) &&
-            std::isdigit(static_cast<unsigned char>(b[j]))) {
+        if (std::isdigit(static_cast<unsigned char>(a[i])) && std::isdigit(static_cast<unsigned char>(b[j]))) {
 
             std::size_t endA = i;
             std::size_t endB = j;
 
-            while (endA < a.size() &&
-                   std::isdigit(static_cast<unsigned char>(a[endA])))
+            while (endA < a.size() && std::isdigit(static_cast<unsigned char>(a[endA])))
                 ++endA;
 
-            while (endB < b.size() &&
-                   std::isdigit(static_cast<unsigned char>(b[endB])))
+            while (endB < b.size() && std::isdigit(static_cast<unsigned char>(b[endB])))
                 ++endB;
 
             // Ignore leading zeros for numeric comparison
             std::size_t startA = i;
             std::size_t startB = j;
 
-            while (startA < endA && a[startA] == '0') ++startA;
-            while (startB < endB && b[startB] == '0') ++startB;
+            while (startA < endA && a[startA] == '0')
+                ++startA;
+            while (startB < endB && b[startB] == '0')
+                ++startB;
 
             const std::size_t lenA = endA - startA;
             const std::size_t lenB = endB - startB;
@@ -64,14 +62,9 @@ bool naturalLess(const std::string& a, const std::string& b)
 
             i = endA;
             j = endB;
-        }
-        else {
-            const char ca = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(a[i]))
-            );
-            const char cb = static_cast<char>(
-                std::tolower(static_cast<unsigned char>(b[j]))
-            );
+        } else {
+            const char ca = static_cast<char>(std::tolower(static_cast<unsigned char>(a[i])));
+            const char cb = static_cast<char>(std::tolower(static_cast<unsigned char>(b[j])));
 
             if (ca != cb)
                 return ca < cb;
@@ -88,12 +81,10 @@ bool naturalLess(const std::string& a, const std::string& b)
 // Find all VTK files recursively
 // ------------------------------------------------------------
 
-std::vector<fs::path> findVtkFiles(const fs::path& inputDir)
-{
+std::vector<fs::path> findVtkFiles(const fs::path &inputDir) {
     std::vector<fs::path> files;
 
-    for (const auto& entry :
-         fs::recursive_directory_iterator(inputDir)) {
+    for (const auto &entry : fs::recursive_directory_iterator(inputDir)) {
 
         if (!entry.is_regular_file())
             continue;
@@ -102,16 +93,9 @@ std::vector<fs::path> findVtkFiles(const fs::path& inputDir)
             files.push_back(entry.path());
     }
 
-    std::sort(
-        files.begin(),
-        files.end(),
-        [](const fs::path& a, const fs::path& b) {
-            return naturalLess(
-                a.generic_string(),
-                b.generic_string()
-            );
-        }
-    );
+    std::sort(files.begin(), files.end(), [](const fs::path &a, const fs::path &b) {
+        return naturalLess(a.generic_string(), b.generic_string());
+    });
 
     return files;
 }
@@ -121,23 +105,20 @@ std::vector<fs::path> findVtkFiles(const fs::path& inputDir)
 // ------------------------------------------------------------
 
 void processFrame(
-    const fs::path& vtkPath,
-    const fs::path& objPath,
+    const fs::path &vtkPath,
+    const fs::path &objPath,
     double particleRadius,
     double particleMass,
     double threshold,
     double cubeSizeFactor,
     double smoothingFactor
-)
-{
+) {
     const auto start = std::chrono::steady_clock::now();
 
     std::cout << "\nProcessing: " << vtkPath << "\n";
 
     // 1. Read particle data
-    sw::ParticleSet particles = sw::readVtkPoints(
-        vtkPath.string()
-    );
+    sw::ParticleSet particles = sw::readVtkPoints(vtkPath.string());
 
     if (particles.size() == 0)
         throw std::runtime_error("VTK contains no particles");
@@ -149,10 +130,7 @@ void processFrame(
         throw std::runtime_error("Density count mismatch");
 
     // 2. Convert Eigen density vector to std::vector
-    std::vector<double> densities(
-        particles.densities.data(),
-        particles.densities.data() + particles.densities.size()
-    );
+    std::vector<double> densities(particles.densities.data(), particles.densities.data() + particles.densities.size());
 
     // Check density values
     for (double density : densities) {
@@ -161,21 +139,15 @@ void processFrame(
     }
 
     // 3. Compute particle volumes
-    const std::vector<double> volumes =
-        sw::computeVolumes(densities, particleMass);
+    const std::vector<double> volumes = sw::computeVolumes(densities, particleMass);
 
     // 4. Initialize cubic spline kernel
-    sw::CubicKernel kernel(
-        particleRadius,
-        smoothingFactor
-    );
+    sw::CubicKernel kernel(particleRadius, smoothingFactor);
 
     // 5. Construct grid around particle bounding box
     const double dx = cubeSizeFactor * particleRadius;
 
-    const sw::Aabb bounds = particles.paddedBounds(
-        kernel.supportRadius()
-    );
+    const sw::Aabb bounds = particles.paddedBounds(kernel.supportRadius());
 
     if (bounds.isEmpty())
         throw std::runtime_error("Particle bounding box is empty");
@@ -183,19 +155,10 @@ void processFrame(
     sw::Grid grid(bounds, dx);
 
     std::cout << "  Particles: " << particles.size() << "\n";
-    std::cout << "  Grid: "
-              << grid.nx() << " x "
-              << grid.ny() << " x "
-              << grid.nz() << "\n";
+    std::cout << "  Grid: " << grid.nx() << " x " << grid.ny() << " x " << grid.nz() << "\n";
 
     // 6. Compute scalar field
-    sw::computeField(
-        particles,
-        volumes,
-        kernel,
-        threshold,
-        grid
-    );
+    sw::computeField(particles, volumes, kernel, threshold, grid);
 
     // 7. Extract zero isosurface using Marching Cubes
     sw::Mesh mesh;
@@ -206,23 +169,18 @@ void processFrame(
     std::cout << "  Triangles: " << mesh.numTriangles() << "\n";
 
     if (mesh.empty())
-        throw std::runtime_error(
-            "Marching Cubes produced an empty mesh"
-        );
+        throw std::runtime_error("Marching Cubes produced an empty mesh");
 
     // 8. Create output directory
     fs::create_directories(objPath.parent_path());
 
     // 9. Export OBJ
     if (!sw::writeOBJ(mesh, objPath.string()))
-        throw std::runtime_error(
-            "Failed to write OBJ: " + objPath.string()
-        );
+        throw std::runtime_error("Failed to write OBJ: " + objPath.string());
 
     const auto end = std::chrono::steady_clock::now();
 
-    const double elapsed =
-        std::chrono::duration<double>(end - start).count();
+    const double elapsed = std::chrono::duration<double>(end - start).count();
 
     std::cout << "  Saved: " << objPath << "\n";
     std::cout << "  Time: " << elapsed << " seconds\n";
@@ -231,17 +189,15 @@ void processFrame(
 // ------------------------------------------------------------
 // Main
 // ------------------------------------------------------------
-int main(int argc, char* argv[])
-{
+int main(int argc, char *argv[]) {
     if (argc < 4 || argc > 7) {
-        std::cerr
-            << "Usage:\n"
-            << "  ./surface_converter <input_dir> <output_dir> <threshold> "
-            << "[cubeSizeFactor] [smoothingFactor] [maxFrames]\n"
-            << "  maxFrames = 0 converts all frames (default)\n\n"
-            << "Example:\n"
-            << "  ./surface_converter ./vtk_frames ./obj_frames "
-            << "0.5 0.5 2.0 45\n";
+        std::cerr << "Usage:\n"
+                  << "  ./surface_converter <input_dir> <output_dir> <threshold> "
+                  << "[cubeSizeFactor] [smoothingFactor] [maxFrames]\n"
+                  << "  maxFrames = 0 converts all frames (default)\n\n"
+                  << "Example:\n"
+                  << "  ./surface_converter ./vtk_frames ./obj_frames "
+                  << "0.5 0.5 2.0 45\n";
 
         return 1;
     }
@@ -255,15 +211,12 @@ int main(int argc, char* argv[])
         // Reconstruction parameters
         const double threshold = std::stod(argv[3]);
 
-        const double cubeSizeFactor =
-            argc >= 5 ? std::stod(argv[4]) : 0.5;
+        const double cubeSizeFactor = argc >= 5 ? std::stod(argv[4]) : 0.5;
 
-        const double smoothingFactor =
-            argc >= 6 ? std::stod(argv[5]) : 2.0;
+        const double smoothingFactor = argc >= 6 ? std::stod(argv[5]) : 2.0;
 
         // Frame limit (0 = all frames)
-        const long long maxFramesInput =
-            argc >= 7 ? std::stoll(argv[6]) : 0;
+        const long long maxFramesInput = argc >= 7 ? std::stoll(argv[6]) : 0;
 
         if (maxFramesInput < 0)
             throw std::runtime_error("maxFrames must be 0 or positive");
@@ -282,16 +235,13 @@ int main(int argc, char* argv[])
             throw std::runtime_error("Cannot read params.txt in input directory");
 
         // Validate parameters
-        if (!std::isfinite(particleRadius) || particleRadius <= 0.0 ||
-            !std::isfinite(particleMass) || particleMass <= 0.0 ||
-            !std::isfinite(threshold) ||
-            !std::isfinite(cubeSizeFactor) || cubeSizeFactor <= 0.0 ||
-            !std::isfinite(smoothingFactor) || smoothingFactor <= 0.0)
+        if (!std::isfinite(particleRadius) || particleRadius <= 0.0 || !std::isfinite(particleMass) ||
+            particleMass <= 0.0 || !std::isfinite(threshold) || !std::isfinite(cubeSizeFactor) ||
+            cubeSizeFactor <= 0.0 || !std::isfinite(smoothingFactor) || smoothingFactor <= 0.0)
             throw std::runtime_error("Invalid simulation parameters");
 
         // Find and sort frames
-        std::vector<fs::path> files =
-            findVtkFiles(inputDir);
+        std::vector<fs::path> files = findVtkFiles(inputDir);
 
         if (maxFrames > 0 && files.size() > maxFrames) {
             files.resize(maxFrames);
@@ -315,30 +265,32 @@ int main(int argc, char* argv[])
 
         const auto totalStart = std::chrono::steady_clock::now();
 
-        #pragma omp parallel for schedule(dynamic, 1) reduction(+:successful, failed)
+#pragma omp parallel for schedule(dynamic, 1) reduction(+ : successful, failed)
         for (std::ptrdiff_t i = 0; i < static_cast<std::ptrdiff_t>(files.size()); ++i) {
             try {
                 fs::path relativePath = fs::relative(files[i], inputDir);
                 relativePath.replace_extension(".obj");
 
-                processFrame(files[i], outputDir / relativePath,
-                            particleRadius, particleMass, threshold,
-                            cubeSizeFactor, smoothingFactor);
+                processFrame(
+                    files[i],
+                    outputDir / relativePath,
+                    particleRadius,
+                    particleMass,
+                    threshold,
+                    cubeSizeFactor,
+                    smoothingFactor
+                );
                 ++successful;
-            }
-            catch (const std::exception& e) {
+            } catch (const std::exception &e) {
                 ++failed;
-                #pragma omp critical(log)
+#pragma omp critical(log)
                 std::cerr << "ERROR processing " << files[i] << ":\n" << e.what() << "\n";
             }
         }
 
         const auto totalEnd = std::chrono::steady_clock::now();
 
-        const double totalTime =
-            std::chrono::duration<double>(
-                totalEnd - totalStart
-            ).count();
+        const double totalTime = std::chrono::duration<double>(totalEnd - totalStart).count();
 
         std::cout << "\n====================================\n";
         std::cout << "           SUMMARY\n";
@@ -351,11 +303,9 @@ int main(int argc, char* argv[])
 
         return failed == 0 ? 0 : 2;
 
-    }
-    catch (const std::exception& e) {
+    } catch (const std::exception &e) {
 
         std::cerr << "Fatal error: " << e.what() << "\n";
         return 1;
-
     }
 }

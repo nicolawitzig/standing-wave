@@ -41,15 +41,17 @@ namespace sw {
 using Aabb = Eigen::AlignedBox3d;
 
 struct ParticleSet {
-    Eigen::Matrix3Xd positions;   // 3 x n, one column per particle
-    Eigen::VectorXd  densities;   // size 0 if the file has no "density" array
-    Eigen::Matrix3Xd velocities;  // 3 x 0 if the file has no "velocity" array
+    Eigen::Matrix3Xd positions;  // 3 x n, one column per particle
+    Eigen::VectorXd densities;   // size 0 if the file has no "density" array
+    Eigen::Matrix3Xd velocities; // 3 x 0 if the file has no "velocity" array
 
-    Eigen::Index size() const { return positions.cols(); }
+    Eigen::Index size() const {
+        return positions.cols();
+    }
 
     // Empty box (isEmpty() == true) if there are no particles.
     Aabb bounds() const {
-        Aabb b;  // default-constructed AlignedBox is empty
+        Aabb b; // default-constructed AlignedBox is empty
         if (positions.cols() > 0) {
             b.extend(positions.rowwise().minCoeff());
             b.extend(positions.rowwise().maxCoeff());
@@ -62,7 +64,8 @@ struct ParticleSet {
     // outside the outermost particles, so the grid must cover it.
     Aabb paddedBounds(double pad) const {
         Aabb b = bounds();
-        if (b.isEmpty()) return b;
+        if (b.isEmpty())
+            return b;
         const Eigen::Vector3d p = Eigen::Vector3d::Constant(pad);
         return Aabb(b.min() - p, b.max() + p);
     }
@@ -79,10 +82,11 @@ inline bool hostIsLittleEndian() {
 
 // Decode one big-endian value of type T from `bytes`.
 template <typename T>
-T readBigEndian(const unsigned char* bytes) {
+T readBigEndian(const unsigned char *bytes) {
     unsigned char buf[sizeof(T)];
     if (hostIsLittleEndian()) {
-        for (std::size_t i = 0; i < sizeof(T); ++i) buf[i] = bytes[sizeof(T) - 1 - i];
+        for (std::size_t i = 0; i < sizeof(T); ++i)
+            buf[i] = bytes[sizeof(T) - 1 - i];
     } else {
         std::memcpy(buf, bytes, sizeof(T));
     }
@@ -91,38 +95,54 @@ T readBigEndian(const unsigned char* bytes) {
     return value;
 }
 
-enum class VtkType { Float, Double, Int, UInt };
+enum class VtkType {
+    Float,
+    Double,
+    Int,
+    UInt
+};
 
-inline VtkType parseType(const std::string& t) {
-    if (t == "float") return VtkType::Float;
-    if (t == "double") return VtkType::Double;
-    if (t == "int") return VtkType::Int;
-    if (t == "unsigned_int") return VtkType::UInt;
+inline VtkType parseType(const std::string &t) {
+    if (t == "float")
+        return VtkType::Float;
+    if (t == "double")
+        return VtkType::Double;
+    if (t == "int")
+        return VtkType::Int;
+    if (t == "unsigned_int")
+        return VtkType::UInt;
     throw std::runtime_error("unsupported VTK data type: " + t);
 }
 
-inline std::size_t typeSize(VtkType t) { return t == VtkType::Double ? 8 : 4; }
+inline std::size_t typeSize(VtkType t) {
+    return t == VtkType::Double ? 8 : 4;
+}
 
 // Next non-blank header line (CR stripped). Returns false at end of file.
-inline bool readHeaderLine(std::istream& in, std::string& line) {
+inline bool readHeaderLine(std::istream &in, std::string &line) {
     while (std::getline(in, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.find_first_not_of(" \t") != std::string::npos) return true;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        if (line.find_first_not_of(" \t") != std::string::npos)
+            return true;
     }
     return false;
 }
 
 // Read `count` values of the given VTK type. They are converted to double and
 // appended to *out. With out == nullptr the values are skipped.
-inline void readValues(std::istream& in, bool binary, const std::string& typeName,
-                       std::size_t count, std::vector<double>* out) {
+inline void readValues(
+    std::istream &in, bool binary, const std::string &typeName, std::size_t count, std::vector<double> *out
+) {
     const VtkType type = parseType(typeName);
 
     if (!binary) {
         for (std::size_t i = 0; i < count; ++i) {
             double v;
-            if (!(in >> v)) throw std::runtime_error("ASCII VTK data ended early");
-            if (out) out->push_back(v);
+            if (!(in >> v))
+                throw std::runtime_error("ASCII VTK data ended early");
+            if (out)
+                out->push_back(v);
         }
         return;
     }
@@ -136,51 +156,65 @@ inline void readValues(std::istream& in, bool binary, const std::string& typeNam
     }
 
     std::vector<unsigned char> raw(count * size);
-    in.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size()));
+    in.read(reinterpret_cast<char *>(raw.data()), static_cast<std::streamsize>(raw.size()));
     if (static_cast<std::size_t>(in.gcount()) != raw.size())
         throw std::runtime_error("VTK file ended inside a data block");
 
     out->reserve(out->size() + count);
     for (std::size_t i = 0; i < count; ++i) {
-        const unsigned char* p = raw.data() + i * size;
+        const unsigned char *p = raw.data() + i * size;
         switch (type) {
-            case VtkType::Float:  out->push_back(readBigEndian<float>(p)); break;
-            case VtkType::Double: out->push_back(readBigEndian<double>(p)); break;
-            case VtkType::Int:    out->push_back(readBigEndian<std::int32_t>(p)); break;
-            case VtkType::UInt:   out->push_back(readBigEndian<std::uint32_t>(p)); break;
+        case VtkType::Float:
+            out->push_back(readBigEndian<float>(p));
+            break;
+        case VtkType::Double:
+            out->push_back(readBigEndian<double>(p));
+            break;
+        case VtkType::Int:
+            out->push_back(readBigEndian<std::int32_t>(p));
+            break;
+        case VtkType::UInt:
+            out->push_back(readBigEndian<std::uint32_t>(p));
+            break;
         }
     }
 }
 
-}  // namespace detail
+} // namespace detail
 
-inline ParticleSet readVtkPoints(const std::string& path) {
+inline ParticleSet readVtkPoints(const std::string &path) {
     using namespace detail;
 
     std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("cannot open " + path);
+    if (!in)
+        throw std::runtime_error("cannot open " + path);
 
     std::string line;
     if (!std::getline(in, line) || line.rfind("# vtk DataFile", 0) != 0)
         throw std::runtime_error(path + " is not a legacy VTK file");
-    std::getline(in, line);  // title line (free text)
+    std::getline(in, line); // title line (free text)
 
-    if (!readHeaderLine(in, line)) throw std::runtime_error("truncated VTK header");
+    if (!readHeaderLine(in, line))
+        throw std::runtime_error("truncated VTK header");
     bool binary;
-    if (line == "BINARY") binary = true;
-    else if (line == "ASCII") binary = false;
-    else throw std::runtime_error("expected BINARY or ASCII, got: " + line);
+    if (line == "BINARY")
+        binary = true;
+    else if (line == "ASCII")
+        binary = false;
+    else
+        throw std::runtime_error("expected BINARY or ASCII, got: " + line);
 
     ParticleSet set;
     set.positions.resize(3, 0);
     set.velocities.resize(3, 0);
 
     bool foundPoints = false;
-    bool inPointData = false;  // arrays are only stored from POINT_DATA, not CELL_DATA
+    bool inPointData = false; // arrays are only stored from POINT_DATA, not CELL_DATA
 
     // Store an array under its name if it is one we use.
-    auto store = [&](const std::string& name, std::size_t comps, const std::vector<double>& v) {
-        if (!inPointData) return;
+    auto store = [&](const std::string &name, std::size_t comps, const std::vector<double> &v) {
+        if (!inPointData)
+            return;
         if (name == "density" && comps == 1) {
             set.densities = Eigen::Map<const Eigen::VectorXd>(v.data(), static_cast<Eigen::Index>(v.size()));
         } else if (name == "velocity" && comps == 3) {
@@ -233,7 +267,8 @@ inline ParticleSet readVtkPoints(const std::string& path) {
             ss >> fieldName >> arrays;
             for (std::size_t a = 0; a < arrays; ++a) {
                 std::string arrayLine;
-                if (!readHeaderLine(in, arrayLine)) throw std::runtime_error("FIELD ended early");
+                if (!readHeaderLine(in, arrayLine))
+                    throw std::runtime_error("FIELD ended early");
                 std::istringstream as(arrayLine);
                 std::string name, type;
                 std::size_t comps, tuples;
@@ -247,7 +282,8 @@ inline ParticleSet readVtkPoints(const std::string& path) {
         }
     }
 
-    if (!foundPoints) throw std::runtime_error("no POINTS section in " + path);
+    if (!foundPoints)
+        throw std::runtime_error("no POINTS section in " + path);
     if (set.densities.size() != 0 && set.densities.size() != set.positions.cols())
         throw std::runtime_error("density count does not match particle count");
     if (set.velocities.cols() != 0 && set.velocities.cols() != set.positions.cols())
@@ -255,4 +291,4 @@ inline ParticleSet readVtkPoints(const std::string& path) {
     return set;
 }
 
-}  // namespace sw
+} // namespace sw
