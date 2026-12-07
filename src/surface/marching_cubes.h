@@ -6,7 +6,7 @@
 //
 // Overview, per cell (i,j,k) with 0 <= i < nx-1, 0 <= j < ny-1, 0 <= k < nz-1:
 //   1. read the 8 corner values (corner c is at (i,j,k) + mc::kCornerOffset[c])
-//   2. build the 8-bit case index 
+//   2. build the 8-bit case index
 //   3. if the case is 0 or 255 there is no surface: skip the cell
 //   4. for each edge the surface crosses (mc::EdgeTable), compute the crossing point
 //      by linear interpolation between the edge's two corner positions
@@ -14,9 +14,9 @@
 //      becomes one triangle made from the crossing points of those three edges
 #pragma once
 
+#include <Eigen/Core>
 #include <array>
 #include <cassert>
-#include <Eigen/Core>
 
 #include "grid.h"
 #include "mc_tables.h"
@@ -27,20 +27,20 @@ namespace sw {
 // Point on the segment p0-p1 where the field is 0, given the values v0, v1 at the ends.
 // v0 and v1 must have opposite sign (or one of them be 0).
 // Watch out for v1 == v0 (division by zero).
-inline Eigen::Vector3d interpolateCrossing(const Eigen::Vector3d& p0, const Eigen::Vector3d& p1,
-                                           double v0, double v1) {
-    assert((v0!=v1) && ((std::signbit(v0) != std::signbit(v1)) || (v0 == 0) || (v1==0)));
-    Eigen::Vector3d p = p0 + ((-v0) / (v1-v0)) * (p1-p0);
+inline Eigen::Vector3d interpolateCrossing(const Eigen::Vector3d &p0, const Eigen::Vector3d &p1, double v0, double v1) {
+    assert((v0 != v1) && ((std::signbit(v0) != std::signbit(v1)) || (v0 == 0) || (v1 == 0)));
+    Eigen::Vector3d p = p0 + ((-v0) / (v1 - v0)) * (p1 - p0);
     return p;
 }
 
 // Case index of one cell from its 8 corner values: bit c set if corner c is "inside".
 // Use one fixed rule for values exactly equal to 0 and keep it everywhere.
-inline int caseIndex(const std::array<double, 8>& cornerValues) {
+inline int caseIndex(const std::array<double, 8> &cornerValues) {
     int index = 0;
     int currentPow = 1;
-    for (double cv : cornerValues){
-        if (cv <= 0) index += currentPow;
+    for (double cv : cornerValues) {
+        if (cv <= 0)
+            index += currentPow;
         currentPow <<= 1;
     }
     return index;
@@ -54,19 +54,20 @@ inline void marchingCubes(const Grid& grid, Mesh& mesh) {
             for (int k = 0; k < grid.nz() - 1; ++k) {
                 std::array<double, 8> cornerValues;
                 std::array<Eigen::Vector3d, 8> cornerPos;
-                for (int l = 0; l < 8; l++){
-                    cornerValues[l] = grid.at(i + mc::kCornerOffset[l][0], 
-                                              j + mc::kCornerOffset[l][1], 
-                                              k + mc::kCornerOffset[l][2]);
-                    cornerPos[l] = grid.position(i + mc::kCornerOffset[l][0], 
-                                              j + mc::kCornerOffset[l][1], 
-                                              k + mc::kCornerOffset[l][2]);
-                    
+                for (int l = 0; l < 8; l++) {
+                    cornerValues[l] =
+                        grid.at(i + mc::kCornerOffset[l][0], j + mc::kCornerOffset[l][1], k + mc::kCornerOffset[l][2]);
+                    cornerPos[l] = grid.position(
+                        i + mc::kCornerOffset[l][0],
+                        j + mc::kCornerOffset[l][1],
+                        k + mc::kCornerOffset[l][2]
+                    );
                 }
                 const int idx = caseIndex(cornerValues);
-                if (mc::edgeTable[idx] == 0) continue;
-                const int* edges = mc::triTable[idx];
-                for(int a = 0; edges[a] != -1; a+=3){ // should be safe by construction of lookup
+                if (mc::edgeTable[idx] == 0)
+                    continue;
+                const int *edges = mc::triTable[idx];
+                for (int a = 0; edges[a] != -1; a += 3) { // should be safe by construction of lookup
                     std::array<int, 3> vertices;
                     for (int b = 0; b < 3; b++){
                         std::array<int, 2> e = mc::kEdgeCorners[edges[a+b]];
@@ -95,10 +96,9 @@ inline void marchingCubes(const Grid& grid, Mesh& mesh) {
                     }
                     mesh.addTriangle(vertices[0], vertices[1], vertices[2]);
                 }
-
             }
         }
     }
 }
 
-}  // namespace sw
+} // namespace sw

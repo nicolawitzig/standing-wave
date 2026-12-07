@@ -82,6 +82,15 @@ def main():
         points,
         faces
     )
+    surface = ps.register_surface_mesh(
+    "mesh", points, faces,
+    color=(0.15, 0.45, 0.75),
+    material="candy",
+    smooth_shade=True,
+    edge_width=0.0,
+    )
+    surface.set_transparency(0.7)
+    ps.set_transparency_mode("simple")
 
     state = {
         "frame": 0,

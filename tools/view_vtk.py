@@ -17,7 +17,7 @@ import polyscope as ps
 import polyscope.imgui as psim
 import pyvista as pv
 
-PARTICLE_RADIUS = 0.025  # set to the scene's particleRadius
+PARTICLE_RADIUS = 0.010  # set to the scene's particleRadius
 
 
 def natural_key(path):
@@ -49,6 +49,11 @@ def main():
     ps.init()
     ps.set_up_dir("y_up")
     ps.set_ground_plane_mode("none")
+
+    channel = os.path.join(os.path.dirname(files[0]), "wave_channel.obj")
+    if os.path.isfile(channel):
+        bed = pv.read(channel)
+        ps.register_surface_mesh("channel bed and weir", bed.points, bed.regular_faces)
 
     pts, _ = load(0)
     cloud = ps.register_point_cloud("fluid", pts)

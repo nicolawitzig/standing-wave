@@ -1,23 +1,9 @@
-cmake_minimum_required(VERSION 3.16)
-project(understanding_sph LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.28)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+project(standing_wave CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED True)
 
-find_package(Eigen3 3.3 REQUIRED NO_MODULE)
-find_package(OpenMP REQUIRED)
+include(${CMAKE_CURRENT_LIST_DIR}/dependencies/Dependencies.cmake)
 
-# SPH simulation
-add_executable(sph main.cpp)
-target_link_libraries(sph PRIVATE Eigen3::Eigen)
-
-# Surface reconstruction
-add_executable(surface_converter src/surface/main.cpp)
-target_include_directories(surface_converter PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/surface
-)
-target_link_libraries(surface_converter PRIVATE
-    Eigen3::Eigen
-    OpenMP::OpenMP_CXX
-)
+add_subdirectory(src)
