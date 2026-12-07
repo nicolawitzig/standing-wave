@@ -48,6 +48,7 @@ inline int caseIndex(const std::array<double, 8>& cornerValues) {
 
 // Run marching cubes on the whole grid and append the result to `mesh`.
 inline void marchingCubes(const Grid& grid, Mesh& mesh) {
+    std::unordered_map<std::int64_t, int> meshVertices; //lookup so we dont add the same vertex multiple times
     for (int i = 0; i < grid.nx() - 1; ++i) {
         for (int j = 0; j < grid.ny() - 1; ++j) {
             for (int k = 0; k < grid.nz() - 1; ++k) {
@@ -69,8 +70,28 @@ inline void marchingCubes(const Grid& grid, Mesh& mesh) {
                     std::array<int, 3> vertices;
                     for (int b = 0; b < 3; b++){
                         std::array<int, 2> e = mc::kEdgeCorners[edges[a+b]];
-                        Eigen::Vector3d p = interpolateCrossing(cornerPos[e[0]], cornerPos[e[1]], cornerValues[e[0]], cornerValues[e[1]]);
-                        vertices[b] = mesh.addVertex(p);      
+
+                        std::int64_t key = 0; // unique index s.t. vertices are only added once
+                        const auto& o0 = mc::kCornerOffset[e[0]];
+                        const auto& o1 = mc::kCornerOffset[e[1]];
+                        for (int c = 0; c < 3; c++){     
+                            if (o0[c] == o1[c]) continue; 
+                            std::int64_t x = i + std::min(o0[0], o1[0]);
+                            std::int64_t y = j + std::min(o0[1], o1[1]);
+                            std::int64_t z = k + std::min(o0[2], o1[2]);
+                            key = 3* (x * grid.ny() * grid.nz() + y * grid.nz() + z) + c;  // index of lower cube vertex + axis direction
+                            break;
+                        }
+                        auto it = meshVertices.find(key);
+                        if (it != meshVertices.end()) {
+                            vertices[b] = it->second; 
+                        }
+                        else {
+                            Eigen::Vector3d p = interpolateCrossing(cornerPos[e[0]], cornerPos[e[1]], cornerValues[e[0]], cornerValues[e[1]]);
+                            vertices[b] = mesh.addVertex(p); 
+                            meshVertices.emplace(key, vertices[b]);
+                        }
+                             
                     }
                     mesh.addTriangle(vertices[0], vertices[1], vertices[2]);
                 }

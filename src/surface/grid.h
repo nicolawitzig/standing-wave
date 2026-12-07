@@ -13,6 +13,7 @@ namespace sw {
 
 class Grid {
 public:
+    Grid() : origin_(Eigen::Vector3d::Zero()), dx_(1.0), nx_(0), ny_(0), nz_(0) {} //default constructor 
     Grid(const Aabb& box, double dx):
         origin_(box.min()),
         dx_(dx),
@@ -47,6 +48,16 @@ public:
         hi[0] = std::clamp(int (std::floor((p.x() - origin_.x() + R) / dx_)), 0, nx_-1);
         hi[1] = std::clamp(int (std::floor((p.y() - origin_.y() + R) / dx_)), 0, ny_-1);
         hi[2] = std::clamp(int (std::floor((p.z() - origin_.z() + R) / dx_)), 0, nz_-1);
+    }
+
+    // range used for neighbour aggregate in mesh smoothing
+    void cellRange(const Eigen::Vector3d& p, double R, int lo[3], int hi[3]) const {
+        lo[0] = std::clamp(int(std::floor((p.x() - origin_.x() - R) / dx_)), 0, nx_-1);
+        lo[1] = std::clamp(int(std::floor((p.y() - origin_.y() - R) / dx_)), 0, ny_-1);
+        lo[2] = std::clamp(int(std::floor((p.z() - origin_.z() - R) / dx_)), 0, nz_-1);
+        hi[0] = std::clamp(int(std::floor((p.x() - origin_.x() + R) / dx_)), 0, nx_-1);
+        hi[1] = std::clamp(int(std::floor((p.y() - origin_.y() + R) / dx_)), 0, ny_-1);
+        hi[2] = std::clamp(int(std::floor((p.z() - origin_.z() + R) / dx_)), 0, nz_-1);
     }
 
 private:

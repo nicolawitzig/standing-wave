@@ -16,6 +16,7 @@
 #include "marching_cubes.h"
 #include "mesh.h"
 #include "mesh_writer.h"
+#include "mesh_smoothing.h"
 
 namespace fs = std::filesystem;
 
@@ -127,7 +128,9 @@ void processFrame(
     double particleMass,
     double threshold,
     double cubeSizeFactor,
-    double smoothingFactor
+    double smoothingFactor,
+    int iterations, 
+    double N_HS
 )
 {
     const auto start = std::chrono::steady_clock::now();
@@ -205,6 +208,9 @@ void processFrame(
     std::cout << "  Vertices: " << mesh.numVertices() << "\n";
     std::cout << "  Triangles: " << mesh.numTriangles() << "\n";
 
+    if (iterations > 0)
+        sw::smooth_mesh(mesh, particles, kernel, volumes, N_HS, iterations);
+
     if (mesh.empty())
         throw std::runtime_error(
             "Marching Cubes produced an empty mesh"
@@ -234,11 +240,12 @@ void processFrame(
 
 int main(int argc, char* argv[])
 {
-    if (argc < 4 || argc > 6) {
+    if (argc < 4 || argc > 9) {
         std::cerr
             << "Usage:\n"
             << "  ./surface_converter <input_dir> <output_dir> <threshold> "
-            << "[cubeSizeFactor] [smoothingFactor]\n\n"
+            << "[cubeSizeFactor] [smoothingFactor] [maxFrames] [iterations] [N_HS]\n"
+            << "  maxFrames = 0 converts all frames (default)\n\n"
             << "Example:\n"
             << "  ./surface_converter ./vtk_frames ./obj_frames "
             << "0.5 0.5 2.0\n";
@@ -260,6 +267,22 @@ int main(int argc, char* argv[])
 
         const double smoothingFactor =
             argc >= 6 ? std::stod(argv[5]) : 2.0;
+
+        // Frame limit (0 = all frames)
+        const long long maxFramesInput =
+            argc >= 7 ? std::stoll(argv[6]) : 0;
+
+        const int iterations =
+            argc >= 8 ? std::stod(argv[7]) : 0;
+        
+        const double N_HS =
+            argc >= 9 ? std::stod(argv[8]) : 13;
+
+
+        if (maxFramesInput < 0)
+            throw std::runtime_error("maxFrames must be 0 or positive");
+
+        const auto maxFrames = static_cast<std::size_t>(maxFramesInput);
 
         // Validate input directory
         if (!fs::exists(inputDir) || !fs::is_directory(inputDir))
@@ -283,7 +306,6 @@ int main(int argc, char* argv[])
         // Find and sort frames
         std::vector<fs::path> files =
             findVtkFiles(inputDir);
-        const std::size_t maxFrames = 45;
 
         if (maxFrames > 0 && files.size() > maxFrames) {
             files.resize(maxFrames);
@@ -304,6 +326,8 @@ int main(int argc, char* argv[])
         std::cout << "Threshold:        " << threshold << "\n";
         std::cout << "Cube size factor: " << cubeSizeFactor << "\n";
         std::cout << "Smoothing factor: " << smoothingFactor << "\n";
+        std::cout << "Iterations:       "<< iterations << "\n";
+        std::cout << "N_HS:             " << N_HS << "\n";
 
         std::size_t successful = 0;
         std::size_t failed = 0;
@@ -318,7 +342,7 @@ int main(int argc, char* argv[])
 
                 processFrame(files[i], outputDir / relativePath,
                             particleRadius, particleMass, threshold,
-                            cubeSizeFactor, smoothingFactor);
+                            cubeSizeFactor, smoothingFactor, iterations, N_HS);
                 ++successful;
             }
             catch (const std::exception& e) {

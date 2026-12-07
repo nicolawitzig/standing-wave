@@ -38,9 +38,6 @@ struct Mesh {
         triangles.clear();
         normals.clear();
     }
-
-    // Optional, add later: area, per-vertex normals from face normals, validity check
-    // (every index < vertices.size()).
 };
 
 }  // namespace sw
