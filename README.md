@@ -7,7 +7,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/sph 2 output/cube cube 512
 python tools/view_vtk.py output/cube
-./build/surface_converter  ./output/cube ./output/cube_obj 0.5
+./build/src/surface/surface_converter output/cube output/cube_obj 0.5
 python tools/view_obj.py output/cube_obj
 ```
 
@@ -19,6 +19,35 @@ Choose a new or empty output folder. The simulator writes binary
 `ParticleData_Fluid_<frame>.vtk` files at time zero, every 0.02 simulated seconds,
 and at the requested end time. Each frame contains particle positions, IDs,
 density and velocity. The viewer requires `polyscope`, `pyvista` and `numpy`.
+
+## Surface reconstruction
+
+`surface_converter` turns each VTK particle frame into an OBJ triangle mesh using
+marching cubes, with optional smoothing.
+
+```sh
+surface_converter <input_dir> <output_dir> <threshold> \
+    [cubeSizeFactor] [smoothingFactor] [maxFrames] [iterations] [N_HS]
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `threshold` | required | Field value at which the surface is extracted |
+| `cubeSizeFactor` | 0.5 | Cube size as a multiple of the particle radius; smaller is finer and slower |
+| `smoothingFactor` | 2.0 | Kernel support radius is `2 * smoothingFactor * particleRadius` |
+| `maxFrames` | 0 | Number of frames to convert; 0 converts all |
+| `iterations` | 0 | Mesh smoothing iterations; 0 disables smoothing |
+| `N_HS` | 13 | Neighbor count at which a vertex gets full smoothing |
+
+The input directory must contain the `.vtk` frames, each with a `density` array,
+and a `params.txt` holding the particle radius and mass. Frames are processed in
+parallel, and existing OBJ files with the same names are overwritten.
+
+Example with smoothing:
+
+```sh
+./build/src/surface/surface_converter output/cube output/cube_obj 0.5 0.5 2.0 0 10
+```
 
 ## Wave example
 

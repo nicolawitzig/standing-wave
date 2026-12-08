@@ -4,7 +4,7 @@
 //         and a cell size dx (cubeSizeFactor * particleRadius).
 #pragma once
 
-#include "vtk_reader.h" // Vec3, Aabb
+#include "particle_set.h" // Vec3, Aabb
 #include <algorithm>
 #include <cmath>
 #include <vector>

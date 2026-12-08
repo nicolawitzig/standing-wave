@@ -6,13 +6,13 @@
 #include <iomanip>
 #include <string>
 
-#include "mesh.h"
+#include "triangle_mesh.h"
 
 namespace sw {
 
 // Returns true on success. OBJ indices are 1-based, hence the +1.
 // Triangles are written as stored, so the winding (outward normals) is preserved.
-inline bool writeOBJ(const Mesh &mesh, const std::string &path) {
+inline bool writeOBJ(const Triangle_Mesh &mesh, const std::string &path) {
     std::ofstream out(path);
     if (!out)
         return false;

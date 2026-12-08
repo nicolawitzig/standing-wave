@@ -2,9 +2,6 @@
 // Triangle mesh produced by marching cubes.
 //
 // Vertices are stored as positions, triangles as triples of indices into `vertices`.
-// Start with unshared vertices (every triangle adds its own 3 vertices). Since all
-// vertex creation goes through addVertex(), sharing vertices later only means
-// changing the code that calls it, not this struct.
 #pragma once
 
 #include <array>
@@ -14,7 +11,7 @@
 
 namespace sw {
 
-struct Mesh {
+struct Triangle_Mesh {
     std::vector<Eigen::Vector3d> vertices;
     std::vector<std::array<int, 3>> triangles;
     std::vector<Eigen::Vector3d> normals; // empty until computed; same size as vertices when filled
