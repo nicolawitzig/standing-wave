@@ -12,3 +12,5 @@ BinPackParameters: OnePerLine
 BreakBeforeBraces: Attach
 BreakBeforeTemplateCloser: true
 BreakTemplateDeclarations: Yes
+Cpp11BracedListStyle: Block
+SpaceBeforeCpp11BracedList: true
