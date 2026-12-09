@@ -1,6 +1,12 @@
 #pragma once
 
 #include <Eigen/Core>
+#include <array>
+#include <unordered_map>
+#include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 using Scalar = float;
 using Vector3 = Eigen::Vector3<Scalar>;

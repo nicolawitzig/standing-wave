@@ -1,6 +1,6 @@
 #include "simulation.h"
 
-void NeighborSearch::findNeighbors(std::vector<Particle> &particles, const Scalar h) {
+void NeighborSearch::findNeighbors(std::vector<Particle> &particles, const Scalar h, bool queryBoundary) {
 
     Vector3 aabbMin = Vector3::Zero();
     Vector3 aabbMax = Vector3::Zero();
@@ -10,11 +10,10 @@ void NeighborSearch::findNeighbors(std::vector<Particle> &particles, const Scala
     }
 
     const Vector3 domainSize = aabbMax - aabbMin;
-    const Vector3 center = aabbMin + domainSize / 2;
 
-    const Vector3i n = (domainSize / h).array().ceil().cast<int>();
-    auto cellOf = [&n, h, &center](const Vector3 &position) -> Eigen::Vector3i {
-        const Eigen::Array3i bin = ((position - center) / h).array().floor().cast<int>();
+    const Vector3i n = (domainSize / h).array().ceil().cast<int>().max(1);
+    auto cellOf = [&n, h, &aabbMin](const Vector3 &position) -> Eigen::Vector3i {
+        const Eigen::Array3i bin = ((position - aabbMin) / h).array().floor().cast<int>();
         return bin.max(0).min(n.array() - 1);
     };
     auto cellIndex = [&n](int x, int y, int z) { return (static_cast<size_t>(x) * n.y() + y) * n.z() + z; };
@@ -40,6 +39,8 @@ void NeighborSearch::findNeighbors(std::vector<Particle> &particles, const Scala
 #pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
     for (size_t slot = 0; slot < m_slotByKey.size(); ++slot) {
         const Cell &cell = m_cells[slot];
+        // Fluid is stored first, so this cell can contain only boundary samples.
+        if (!queryBoundary && particles[cell.particles.front()].isBoundary) continue;
         const auto &coord = cell.coordinates;
         // All particles in this cell share the same 3 x 3 x 3 stencil.
         std::array<size_t, 27> candidateSlots;
@@ -58,6 +59,7 @@ void NeighborSearch::findNeighbors(std::vector<Particle> &particles, const Scala
 
         for (size_t index : cell.particles) {
             Particle &i = particles[index];
+            if (!queryBoundary && i.isBoundary) break;
             i.neighbors.clear();
             for (size_t k = 0; k < count; ++k) {
                 for (size_t j : m_cells[candidateSlots[k]].particles) {

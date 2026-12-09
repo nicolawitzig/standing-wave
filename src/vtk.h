@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <span>
 
 #include "simulation.h"
 
@@ -14,4 +15,4 @@ void writeBigEndian(std::ostream &out, T value) {
     out.write(bytes, sizeof(value));
 }
 
-void writeFrame(const std::filesystem::path &folder, size_t frame, double time, const std::vector<Particle> &particles);
+void writeFrame(const std::filesystem::path &folder, size_t frame, double time, std::span<const Particle> particles);

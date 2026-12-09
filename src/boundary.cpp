@@ -25,6 +25,8 @@ std::vector<Particle> sampleBoundary(
             kernelSum += cubicSplineKernel(particle.position - neighbor.position, kernelRadius);
         }
 
+        // Wall-to-wall neighbors are only needed to initialize boundary masses.
+        std::vector<size_t>().swap(particle.neighbors);
         constexpr Scalar gamma1 = 0.7f;
         particle.mass = restDensity * gamma1 / kernelSum;
     }

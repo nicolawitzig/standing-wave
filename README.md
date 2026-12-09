@@ -11,7 +11,7 @@ python tools/view_vtk.py output/cube
 python tools/view_obj.py output/cube_obj
 ```
 
-Usage is standing_wave [cube|waterfall] [initial-particle-count] [output-dir] [frame-count] [--write]. The default scene is a falling cube with 2048 fluid particles. The waterfall starts with 128 fluid particles by default and emits more as it runs. Boundary particles are added to both scenes.
+Usage is `standing_wave [cube|waterfall|wintiwelle] [initial-particle-count] [output-dir] [frame-count] [--write]`. The default scene is a falling cube with 2048 fluid particles. The waterfall starts with 128 fluid particles by default and emits more as it runs. Wintiwelle starts with 512 fluid particles by default. The solver samples the scene mesh to create stationary boundary particles.
 
 Without --write, the program opens an interactive Polyscope viewer, where you can run or single-step the simulation. The output folder and frame count are only used with --write, which must be the last argument.
 
@@ -46,16 +46,31 @@ Example with smoothing:
 ./build/src/surface/surface_converter output/cube output/cube_obj 0.5 0.5 2.0 0 10
 ```
 
-## Wave example
+## Interactive Wintiwelle scene
+
+Build the merged Polyscope executable, then open the channel:
 
 ```sh
-./build/sph 7 output/wave-5m wave
-python tools/view_vtk.py output/wave-5m
+cmake -S . -B build/merged -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake --build build/merged --config Release --target standing_wave
+./build/merged/src/standing_wave wintiwelle
 ```
 
-The ramp starts dry, so to see a wave you need about 7 simulated seconds. The viewer
-loads the bed and outlet weir from `wave_channel.obj` alongside the frames.
-The profile, width, inlet and tailwater settings are in `wave_channel.h`.
+The viewer opens paused. Select **Run** for playback or **Step** for one solver
+step. The mesh supplies the stationary boundary particles. The displayed fluid
+starts in the lowest pool, and the inlet begins feeding the upper bed on the
+first step. The number after the scene name sets the initial fluid count. Increasing it also increases the resolution of boundary sampling.
+
+To export four frames with the same inlet, outlet, and boundary geometry:
+
+```sh
+./build/merged/src/standing_wave wintiwelle 512 output/wintiwelle 4 --write
+python tools/view_vtk.py output/wintiwelle
+```
+
+The output includes `wave_channel.obj` for playback. The runtime mesh comes
+from the Wintiwelle STEP assembly, with grate panels represented as solid
+envelopes. The scene name `wave` is an alias for `wintiwelle`.
 
 ## Pressure solver device
 
@@ -67,15 +82,14 @@ If GPU support is unavailable, automatic mode runs both solves on the OpenMP CPU
 backend. To build a CPU-only executable, configure with `-DSPH_ENABLE_GPU=OFF`.
 
 Existing scene commands use automatic selection. Set `SPH_PRESSURE_BACKEND` to
-`cpu` for the double-precision reference or `gpu` to require hardware execution
+`cpu` for the CPU solver or `gpu` to require hardware execution
 and report any error. For example, on macOS or Linux:
 
 ```sh
-SPH_PRESSURE_BACKEND=gpu ./build/sph 7 output/wave-gpu wave 23040
+SPH_PRESSURE_BACKEND=gpu ./build/merged/src/standing_wave wintiwelle 512 output/wave-gpu 4 --write
 ```
 
 In Windows PowerShell, set `$env:SPH_PRESSURE_BACKEND = "gpu"` before running
 the executable. GPU pressure calculations use single precision; VTK output
 keeps its original format. Neighbour search, integration and output run on the
-CPU. To compare short CPU and GPU trajectories using the viewer's Python
-environment, run `python tools/check_pressure_backends.py ./build/sph`.
+CPU.

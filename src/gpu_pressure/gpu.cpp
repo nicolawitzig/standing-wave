@@ -86,7 +86,8 @@ bool GpuPressure::solve(
         // assume boundary particles are at end and only process fluid particles
         const size_t numFluid = std::distance(particles.begin(), it);
 
-        const size_t groups = (n + groupSize - 1) / groupSize;
+        if (numFluid == 0) return true;
+        const size_t groups = (numFluid + groupSize - 1) / groupSize;
         if (!m_geometryValid)
             prepare(particles, restDensity);
         m_velocities.resize(n);

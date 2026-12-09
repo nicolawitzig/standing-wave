@@ -19,6 +19,7 @@
 #include "gpu_pressure/gpu.h"
 #include "mesh.h"
 #include "simulation.h"
+#include "wintiwelle.h"
 
 #include "vtk.h"
 #include <filesystem>
@@ -80,8 +81,12 @@ Vector3 kernelGradient(const Vector3 &r, const Scalar h) {
 // Rebuild after motion, emission, or removal; reuse neighbours during pressure solves.
 void updateDensityAndFactor(std::vector<Particle> &particles, NeighborSearch &search) {
     gpuPressure().invalidateGeometry();
-    search.findNeighbors(particles, g_h);
+    search.findNeighbors(particles, g_h, false);
     for (Particle &i : particles) {
+        if (i.isBoundary) {
+            i.density = RestDensity;
+            continue;
+        }
         if (UseDensityCorrection) {
             Vector3 boundaryGradientSum = Vector3::Zero();
             Vector3 fluidGradientSum = Vector3::Zero();
@@ -111,12 +116,6 @@ void updateDensityAndFactor(std::vector<Particle> &particles, NeighborSearch &se
             const Scalar gamma2 =
                 boundaryGradNormSqr > 1e-12f ? -fluidGradientSum.dot(boundaryGradientSum) / boundaryGradNormSqr : 0;
 
-            if (i.isBoundary) {
-                i.factor = 0.0;
-                i.pressure = 0.0;
-                continue;
-            }
-
             const Vector3 massGradientSum = fluidMassGradientSum + 2 * gamma2 * boundaryMassGradientSum;
             const Scalar denominator = massGradientSum.squaredNorm() + squaredGradientSum;
             // Isolated particles cannot support a pressure correction.
@@ -136,14 +135,9 @@ void updateDensityAndFactor(std::vector<Particle> &particles, NeighborSearch &se
                 gradientSum += gradient;
                 squaredGradientSum += massGradient.squaredNorm();
 
-                if (i.isBoundary) {
-                    continue;
-                }
-
-                // Isolated particles cannot support a pressure correction.
-                const Scalar denominator = gradientSum.squaredNorm() + squaredGradientSum;
-                i.factor = denominator > 1e-12f ? i.density * i.density / denominator : 0.0;
             }
+            const Scalar denominator = gradientSum.squaredNorm() + squaredGradientSum;
+            i.factor = denominator > 1e-12f ? i.density * i.density / denominator : 0.0;
         }
     }
 }
@@ -171,10 +165,10 @@ SolverInfo solvePressureCPU(std::vector<Particle> &particles, const Scalar dt, c
     const int minIterations = correctDensity ? 2 : 1;
     const Scalar tolerance = correctDensity ? DensityTolerance : DivergenceTolerance;
     while (true) {
-        info.error = 0.0;
+        Scalar totalError = 0;
         // Compute ALL pressures before changing ANY velocity.
-        Scalar numFluidParticles = 0;
-#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
+        size_t numFluidParticles = 0;
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1) reduction(+:totalError,numFluidParticles)
         for (Particle &i : particles) {
             if (i.isBoundary)
                 continue;
@@ -184,13 +178,14 @@ SolverInfo solvePressureCPU(std::vector<Particle> &particles, const Scalar dt, c
                                                    : rate;                               // Equation 80
             // Free-surface choice: correct compression only, avoiding attraction.
             const Scalar error = std::max<Scalar>(residual, 0.0);
-            info.error += error / RestDensity;
+            totalError += error / RestDensity;
             const Scalar scale = correctDensity ? dt * dt : dt;
             i.pressure = error * i.factor / scale; // Equation 81 or 79
 
             ++numFluidParticles;
         }
-        info.error /= numFluidParticles;
+        if (!numFluidParticles) return info;
+        info.error = totalError / numFluidParticles;
         if (info.iterations >= minIterations && info.error <= tolerance)
             break;
         if (info.iterations >= MaxIterations)
@@ -288,12 +283,12 @@ SolverInfo solvePressure(std::vector<Particle> &particles, const Scalar dt, bool
 
 // Algorithm 6. Returns the time advanced by this step.
 Scalar step(
-    std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, NeighborSearch &search
+    std::vector<Particle> &particles, SolverInfo &densityInfo, SolverInfo &divergenceInfo, NeighborSearch &search, bool wave, size_t boundaryCount
 ) {
     int workers = workerCount(particles.size());
 
     Scalar maxSpeed = 0.0;
-#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1)
+#pragma omp parallel for schedule(static) num_threads(workers) if (workers > 1) reduction(max:maxSpeed)
     for (Particle &i : particles) {
         if (i.isBoundary)
             continue;
@@ -323,7 +318,14 @@ Scalar step(
 
     densityInfo = solvePressure(particles, dt, true); // Algorithm 5, constant density solver
     for (Particle &i : particles) {
+        if (i.isBoundary) break; // Fluid particles precede the static boundary.
+        if (wave && i.position.x() < wintiwelle::inletX + 1.5f * g_spacing)
+            i.velocity = Vector3(wintiwelle::inletSpeed, 0, 0);
         i.position += dt * i.velocity;
+    }
+    if (wave) {
+        auto endFluid = particles.end() - boundaryCount;
+        particles.erase(std::remove_if(particles.begin(), endFluid, wintiwelle::outside), endFluid);
     }
     updateDensityAndFactor(particles, search);
     divergenceInfo = solvePressure(particles, dt, false); // Algorithm 4, divergence-free solver
@@ -362,19 +364,19 @@ std::vector<Particle> setupBox(NeighborSearch &search) {
     return sampleBoundary(mesh, g_spacing / 2, g_h, RestDensity, search);
 }
 
-int main(int argc, char **argv) { 
+int main(int argc, char **argv) {
     const bool writeOutput = argc > 1 && std::string(argv[argc - 1]) == "--write";
     if (writeOutput)
-        --argc; 
+        --argc;
 
     const std::string scene = argc > 1 ? argv[1] : "cube";
-    if (argc > 5 || (scene != "cube" && scene != "waterfall")) {
-        std::cerr << "Usage: ./build/src/standing_wave [cube|waterfall] [initial-particle-count] "
-                     "[output-dir] [frame-count] [--write]\n";
+    if (argc > 5 || (scene != "cube" && scene != "waterfall" && scene != "wave" && scene != "wintiwelle")) {
+        std::cerr << "Usage: standing_wave [cube|waterfall|wintiwelle] [initial-particle-count] [output-dir] [frame-count] [--write]\n";
         return 1;
     }
     const bool waterfall = scene == "waterfall";
-    size_t particleCount = waterfall ? 128 : 2048;
+    const bool wave = scene == "wintiwelle" || scene == "wave";
+    size_t particleCount = wave ? 512 : waterfall ? 128 : 2048;
     if (argc >= 3) {
         const std::string input = argv[2];
         const auto result = std::from_chars(input.data(), input.data() + input.size(), particleCount);
@@ -384,40 +386,74 @@ int main(int argc, char **argv) {
         }
     }
 
-    // Keep the initial physical size: cube 0.8^3 m, waterfall 0.4 x 0.4 x 0.8 m.
-    // Use enough lattice cells for the requested count; the last layer may be partial.
-    int nx = 1;
-    while (1LL * nx * nx * nx * (waterfall ? 2 : 1) < particleCount)
-        ++nx;
-    const int ny = nx;
-    const int nz = waterfall ? 2 * nx : nx;
-    g_spacing = (waterfall ? 0.4 : 0.8) / nx;
-    g_h = 2.0 * g_spacing;
-    const Scalar emissionInterval = g_spacing / InletSpeed;
-    const Scalar mass = RestDensity * g_spacing * g_spacing * g_spacing;
-    const Vector3 origin = waterfall ? Vector3(g_spacing / 2.0, LedgeHeight + g_spacing / 2.0, 0.2 + g_spacing / 2.0)
-                                     : Vector3::Constant(0.2 + g_spacing / 2.0);
-    const Vector3 velocity = waterfall ? Vector3(InletSpeed, 0.0, 0.0) : Vector3::Zero();
-
     std::vector<Particle> particles;
-    for (int x = 0; x < nx; ++x) {
-        for (int y = 0; y < ny; ++y) {
-            for (int z = 0; z < nz && particles.size() < particleCount; ++z) {
-                const Vector3 position = origin + g_spacing * Vector3(x, y, z);
-                particles.push_back({position, velocity, mass});
+    Mesh channel;
+    int ny = 0, nz = 0;
+    if (wave) {
+        channel = wintiwelle::channelMesh();
+        g_spacing = wintiwelle::seedPool(particles, particleCount, RestDensity);
+    } else {
+        // Keep the initial physical size: cube 0.8^3 m, waterfall 0.4 x 0.4 x 0.8 m.
+        // Use enough lattice cells for the requested count; the last layer may be partial.
+        int nx = 1;
+        while (1LL * nx * nx * nx * (waterfall ? 2 : 1) < particleCount)
+            ++nx;
+        ny = nx;
+        nz = waterfall ? 2 * nx : nx;
+        g_spacing = (waterfall ? 0.4 : 0.8) / nx;
+        const Scalar mass = RestDensity * g_spacing * g_spacing * g_spacing;
+        const Vector3 origin = waterfall ? Vector3(g_spacing / 2.0, LedgeHeight + g_spacing / 2.0, 0.2 + g_spacing / 2.0)
+                                         : Vector3::Constant(0.2 + g_spacing / 2.0);
+        const Vector3 velocity = waterfall ? Vector3(InletSpeed, 0.0, 0.0) : Vector3::Zero();
+
+        for (int x = 0; x < nx; ++x) {
+            for (int y = 0; y < ny; ++y) {
+                for (int z = 0; z < nz && particles.size() < particleCount; ++z) {
+                    const Vector3 position = origin + g_spacing * Vector3(x, y, z);
+                    particles.push_back({position, velocity, mass});
+                }
             }
         }
     }
+    g_h = 2.0f * g_spacing;
+    const Scalar emissionInterval = g_spacing / (wave ? wintiwelle::inletSpeed : InletSpeed);
     NeighborSearch search;
-    std::vector boundaryParticles = setupBox(search);
-    particles.insert(particles.end(), boundaryParticles.begin(), boundaryParticles.end());
+    auto boundaryParticles = wave ? sampleBoundary(channel, g_spacing / 2, g_h, RestDensity, search) : setupBox(search);
+    const size_t boundaryCount = boundaryParticles.size();
+    particles.insert(particles.end(), std::make_move_iterator(boundaryParticles.begin()), std::make_move_iterator(boundaryParticles.end()));
+    boundaryParticles.clear();
 
     std::cout << "Scene: " << scene << ", initial particles: " << particles.size() << ", spacing: " << g_spacing
               << " m\n";
 
-    // TODO emitted particles should be inserted accordingly
-    std::ranges::sort(particles, {}, &Particle::isBoundary);
+
     updateDensityAndFactor(particles, search);
+
+    unsigned int nextId = 0;
+    auto assignIds = [&](size_t first, size_t end) {
+        for (size_t i = first; i < end; ++i)
+            particles[i].id = nextId++;
+    };
+    assignIds(0, particles.size() - boundaryCount);
+    Scalar time = 0;
+    Scalar nextEmission = wave ? 0 : emissionInterval;
+    SolverInfo densityInfo, divergenceInfo;
+    auto advance = [&]() {
+        if ((wave || waterfall) && time >= nextEmission) {
+            const size_t oldSize = particles.size();
+            const size_t oldFluidCount = oldSize - boundaryCount;
+            if (wave) {
+                wintiwelle::emitLayer(particles, oldFluidCount, g_spacing, RestDensity);
+            } else {
+                emitWaterfallLayer(particles, ny, nz);
+                std::rotate(particles.begin() + oldFluidCount, particles.begin() + oldSize, particles.end());
+            }
+            assignIds(oldFluidCount, particles.size() - boundaryCount);
+            updateDensityAndFactor(particles, search);
+            nextEmission = time + emissionInterval;
+        }
+        time += step(particles, densityInfo, divergenceInfo, search, wave, boundaryCount);
+    };
 
     if (writeOutput) {
         const std::filesystem::path outputFolder = argc >= 4 ? argv[3] : "output";
@@ -435,36 +471,25 @@ int main(int argc, char **argv) {
 
         std::ofstream params(outputFolder / "params.txt");
         params.precision(17);
-        params << g_spacing / 2.0 << ' ' << mass << '\n';
+        params << g_spacing / 2.0 << ' ' << particles.front().mass << '\n';
         params.close();
         if (!params) {
             std::cerr << "Could not write params.txt\n";
             return 1;
         }
 
-        Scalar time = 0.0;
-        Scalar nextEmission = emissionInterval;
-        Scalar nextOutput = 0.0;
-        SolverInfo densityInfo, divergenceInfo;
+        if (wave) channel.writeObj(outputFolder / "wave_channel.obj");
+        Scalar nextOutput = 0;
         size_t frame = 0;
         while (frame < maxFrames) {
             if (time >= nextOutput) {
-                std::vector<Particle> fluid;
-                std::ranges::copy_if(particles, std::back_inserter(fluid),
-                                     [](const Particle &p) { return !p.isBoundary; });
-                for (size_t i = 0; i < fluid.size(); ++i)
-                    fluid[i].id = i;
+                const auto fluid = std::span(particles).first(particles.size() - boundaryCount);
                 writeFrame(outputFolder, frame++, time, fluid);
                 std::cout << "Frame " << frame << "/" << maxFrames << std::endl;
                 nextOutput += 1.0 / 50.0;
                 continue;
             }
-            if (waterfall && time >= nextEmission) {
-                emitWaterfallLayer(particles, ny, nz);
-                updateDensityAndFactor(particles, search);
-                nextEmission = time + emissionInterval;
-            }
-            time += step(particles, densityInfo, divergenceInfo, search);
+            advance();
         }
         return 0;
     }
@@ -472,6 +497,7 @@ int main(int argc, char **argv) {
     std::vector<Vector3> positions;
     std::vector<Scalar> densities;
     for (const Particle &p : particles) {
+        if (wave && p.isBoundary) break;
         positions.push_back(p.position);
         densities.push_back(p.density);
     }
@@ -479,12 +505,18 @@ int main(int argc, char **argv) {
     polyscope::init();
     // Keep the view scale fixed when particles enter or leave the scene.
     polyscope::options::automaticallyComputeSceneExtents = false;
-    polyscope::state::boundingBox = {glm::vec3(0.0f), glm::vec3(BoxSize)};
-    polyscope::state::lengthScale = std::sqrt(3.0) * BoxSize;
+    const auto extent = wave ? glm::vec3(74, 4, 18) : glm::vec3(BoxSize);
+    polyscope::state::boundingBox = {glm::vec3(0), extent};
+    polyscope::state::lengthScale = glm::length(extent);
     polyscope::view::setUpDir(polyscope::UpDir::YUp);
     polyscope::options::groundPlaneHeightMode = polyscope::GroundPlaneHeightMode::Manual;
     polyscope::options::groundPlaneHeight = 0.0;
 
+    if (wave) {
+        polyscope::options::groundPlaneMode = polyscope::GroundPlaneMode::None;
+        polyscope::registerSurfaceMesh("Wintiwelle channel", channel.vertices, channel.faces);
+        polyscope::view::lookAt({41, 46, 57}, {37, 1, 9});
+    }
     if (waterfall) {
         // Draw the same platform used by the collision rule above.
         const std::vector<Vector3> vertices = {
@@ -500,23 +532,19 @@ int main(int argc, char **argv) {
     }
 
     auto *cloud = polyscope::registerPointCloud("particles", positions);
-    cloud->setPointRadius(0.2 * g_spacing, false);
+    cloud->setPointRadius((wave ? 0.45f : 0.2f) * g_spacing, false);
     auto *density = cloud->addScalarQuantity("density (kg/m^3)", densities);
     density->setMapRange({0.0, 1.2 * RestDensity});
     density->setColorMap("viridis");
     density->setEnabled(true);
 
     bool running = false;
-    Scalar time = 0.0;
-    Scalar nextEmission = emissionInterval;
-    SolverInfo densityInfo, divergenceInfo;
-    
     polyscope::state::userCallback = [&]() {
         ImGui::Text("Scene: %s", scene.c_str());
         ImGui::Checkbox("Run", &running);
         const bool singleStep = ImGui::Button("Step");
         ImGui::Text("Simulation time: %.3f s", time);
-        ImGui::Text("Particles: %zu", particles.size());
+        ImGui::Text("Fluid: %zu   Boundary: %zu", particles.size() - boundaryCount, boundaryCount);
         ImGui::Text("Density: %d iterations, %.4f%% error", densityInfo.iterations, 100.0 * densityInfo.error);
         ImGui::Text("Divergence: %d iterations, %.5f /s error", divergenceInfo.iterations, divergenceInfo.error);
         if (densityInfo.error > DensityTolerance || divergenceInfo.error > DivergenceTolerance)
@@ -525,27 +553,22 @@ int main(int argc, char **argv) {
             return;
 
         const int steps = singleStep ? 1 : 5;
-        for (int s = 0; s < steps; ++s) {
-            if (waterfall && time >= nextEmission) {
-                emitWaterfallLayer(particles, ny, nz);
-                updateDensityAndFactor(particles, search);
-                nextEmission = time + emissionInterval;
-            }
-            time += step(particles, densityInfo, divergenceInfo, search);
-        }
+        for (int s = 0; s < steps; ++s)
+            advance();
 
         // Algorithm 6 already reconstructed densities at the displayed positions.
-        const bool countChanged = positions.size() != particles.size();
-        positions.resize(particles.size());
-        densities.resize(particles.size());
-        for (size_t i = 0; i < particles.size(); ++i) {
+        const size_t visible = wave ? particles.size() - boundaryCount : particles.size();
+        const bool countChanged = positions.size() != visible;
+        positions.resize(visible);
+        densities.resize(visible);
+        for (size_t i = 0; i < visible; ++i) {
             positions[i] = particles[i].position;
             densities[i] = particles[i].density;
         }
         if (countChanged) {
             // Polyscope needs a new point cloud when the number of points changes.
             cloud = polyscope::registerPointCloud("particles", positions);
-            cloud->setPointRadius(0.2 * g_spacing, false);
+            cloud->setPointRadius((wave ? 0.45f : 0.2f) * g_spacing, false);
             density = cloud->addScalarQuantity("density (kg/m^3)", densities);
             density->setMapRange({0.0, 1.2 * RestDensity});
             density->setColorMap("viridis");

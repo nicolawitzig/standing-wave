@@ -11,11 +11,13 @@ target_sources(standing_wave PUBLIC
 )
 
 # Use the native Apple GPU on macOS and a vendor OpenCL GPU on Windows/Linux.
+if (NOT SPH_ENABLE_GPU)
+    return()
+endif ()
 if (APPLE)
-    enable_language(OBJCXX)
-    target_sources(standing_wave PRIVATE src/pressure/metal.mm)
+    target_sources(standing_wave PRIVATE metal.mm)
     set_target_properties(standing_wave PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
-    set_source_files_properties(metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_source_files_properties(metal.mm TARGET_DIRECTORY standing_wave PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_link_libraries(standing_wave PRIVATE "-framework Metal" "-framework Foundation")
     target_compile_definitions(standing_wave PRIVATE SPH_GPU)
 else ()

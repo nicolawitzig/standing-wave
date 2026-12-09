@@ -3,7 +3,7 @@
 #include <fstream>
 
 void writeFrame(
-    const std::filesystem::path &folder, const size_t frame, const double time, const std::vector<Particle> &particles
+    const std::filesystem::path &folder, const size_t frame, const double time, std::span<const Particle> particles
 ) {
     const auto path = folder / ("ParticleData_Fluid_" + std::to_string(frame) + ".vtk");
     std::ofstream out;

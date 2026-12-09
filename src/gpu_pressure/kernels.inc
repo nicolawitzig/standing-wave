@@ -88,7 +88,7 @@ KERNEL void correct(ARGS) {
     if (state->done || i >= p->count) return;
     float3 delta = VEC4(0,0,0,0).xyz;
     for (uint edge=offsets[i]; edge<offsets[i+1]; ++edge)
-        delta -= (coeff[i] + coeff[ids[edge]]) * gradient[edge].xyz;
+        delta -= (coeff[i] + (ids[edge] < p->count ? coeff[ids[edge]] : 0.0f)) * gradient[edge].xyz;
     velocity[i].xyz += delta;
 }
 )GPU"

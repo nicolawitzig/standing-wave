@@ -43,7 +43,7 @@ inline Scalar cubicSplineKernel(const Vector3 &r, const Scalar h) {
 /// Holds memory required for neighborhood search to avoid reallocating for every step
 class NeighborSearch {
   public:
-    void findNeighbors(std::vector<Particle> &particles, Scalar h);
+    void findNeighbors(std::vector<Particle> &particles, Scalar h, bool queryBoundary = true);
 
   private:
     struct Cell {
