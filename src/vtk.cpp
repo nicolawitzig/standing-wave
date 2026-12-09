@@ -14,7 +14,7 @@ void writeFrame(
         << " s\nBINARY\nDATASET UNSTRUCTURED_GRID\nPOINTS " << n << " double\n";
     for (const Particle &p : particles)
         for (int axis = 0; axis < 3; ++axis)
-            writeBigEndian(out, p.position[axis]);
+            writeBigEndian(out, static_cast<double>(p.position[axis]));
 
     out << "\nCELLS " << n << " " << 2 * n << "\n";
     for (size_t i = 0; i < n; ++i) {
@@ -30,11 +30,11 @@ void writeFrame(
         writeBigEndian(out, p.id);
     out << "\nFIELD FieldData 2\ndensity 1 " << n << " double\n";
     for (const Particle &p : particles)
-        writeBigEndian(out, p.density);
+        writeBigEndian(out, static_cast<double>(p.density));
     out << "\nvelocity 3 " << n << " double\n";
     for (const Particle &p : particles)
         for (int axis = 0; axis < 3; ++axis)
-            writeBigEndian(out, p.velocity[axis]);
+            writeBigEndian(out, static_cast<double>(p.velocity[axis]));
     out << '\n';
     out.close();
 }

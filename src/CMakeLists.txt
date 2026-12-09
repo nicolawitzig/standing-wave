@@ -3,6 +3,7 @@ add_executable(standing_wave
     boundary.cpp
     mesh.cpp
     simulation.cpp
+    vtk.cpp
 )
 
 target_sources(standing_wave PUBLIC

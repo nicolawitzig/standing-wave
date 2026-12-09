@@ -5,20 +5,17 @@ Build with CMake and Eigen 3, then simulate two seconds and view the exported fr
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-./build/sph 2 output/cube cube 512
+./build/src/standing_wave cube 512 output/cube 101 --write
 python tools/view_vtk.py output/cube
 ./build/src/surface/surface_converter output/cube output/cube_obj 0.5
 python tools/view_obj.py output/cube_obj
 ```
 
-Usage is `sph <seconds> <output-folder> [cube|waterfall|wave] [initial-particle-count]`.
-The default scene is a falling cube with 512 particles. The waterfall starts with
-128 particles by default and emits more as it runs.
+Usage is standing_wave [cube|waterfall] [initial-particle-count] [output-dir] [frame-count] [--write]. The default scene is a falling cube with 2048 fluid particles. The waterfall starts with 128 fluid particles by default and emits more as it runs. Boundary particles are added to both scenes.
 
-Choose a new or empty output folder. The simulator writes binary
-`ParticleData_Fluid_<frame>.vtk` files at time zero, every 0.02 simulated seconds,
-and at the requested end time. Each frame contains particle positions, IDs,
-density and velocity. The viewer requires `polyscope`, `pyvista` and `numpy`.
+Without --write, the program opens an interactive Polyscope viewer, where you can run or single-step the simulation. The output folder and frame count are only used with --write, which must be the last argument.
+
+With --write, the output folder defaults to output and the frame count to 250 (about 5 simulated seconds). Choose a new or empty output folder. The simulator writes params.txt (particle radius and mass) and binary ParticleData_Fluid_<frame>.vtk files at time zero and then every 0.02 simulated seconds, so 101 frames cover two seconds. Each frame contains fluid particle positions, IDs, density and velocity. The viewer requires polyscope, pyvista and numpy.
 
 ## Surface reconstruction
 

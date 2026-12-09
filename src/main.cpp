@@ -20,6 +20,12 @@
 #include "mesh.h"
 #include "simulation.h"
 
+#include "vtk.h"
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <limits>
+
 // TODO figure out why this diverges
 constexpr bool UseDensityCorrection = false;
 
@@ -356,15 +362,20 @@ std::vector<Particle> setupBox(NeighborSearch &search) {
     return sampleBoundary(mesh, g_spacing / 2, g_h, RestDensity, search);
 }
 
-int main(const int argc, char **argv) {
+int main(int argc, char **argv) { 
+    const bool writeOutput = argc > 1 && std::string(argv[argc - 1]) == "--write";
+    if (writeOutput)
+        --argc; 
+
     const std::string scene = argc > 1 ? argv[1] : "cube";
-    if (argc > 3 || (scene != "cube" && scene != "waterfall")) {
-        std::cerr << "Usage: ./build/sph [cube|waterfall] [initial-particle-count]\n";
+    if (argc > 5 || (scene != "cube" && scene != "waterfall")) {
+        std::cerr << "Usage: ./build/src/standing_wave [cube|waterfall] [initial-particle-count] "
+                     "[output-dir] [frame-count] [--write]\n";
         return 1;
     }
     const bool waterfall = scene == "waterfall";
     size_t particleCount = waterfall ? 128 : 2048;
-    if (argc == 3) {
+    if (argc >= 3) {
         const std::string input = argv[2];
         const auto result = std::from_chars(input.data(), input.data() + input.size(), particleCount);
         if (result.ec != std::errc() || result.ptr != input.data() + input.size() || particleCount < 1) {
@@ -407,6 +418,57 @@ int main(const int argc, char **argv) {
     // TODO emitted particles should be inserted accordingly
     std::ranges::sort(particles, {}, &Particle::isBoundary);
     updateDensityAndFactor(particles, search);
+
+    if (writeOutput) {
+        const std::filesystem::path outputFolder = argc >= 4 ? argv[3] : "output";
+        std::filesystem::create_directories(outputFolder);
+
+        size_t maxFrames = 250; // 5 simulated seconds
+        if (argc == 5) {
+            const std::string input = argv[4];
+            const auto result = std::from_chars(input.data(), input.data() + input.size(), maxFrames);
+            if (result.ec != std::errc() || result.ptr != input.data() + input.size() || maxFrames < 1) {
+                std::cerr << "Frame count must be a positive whole number.\n";
+                return 1;
+            }
+        }
+
+        std::ofstream params(outputFolder / "params.txt");
+        params.precision(17);
+        params << g_spacing / 2.0 << ' ' << mass << '\n';
+        params.close();
+        if (!params) {
+            std::cerr << "Could not write params.txt\n";
+            return 1;
+        }
+
+        Scalar time = 0.0;
+        Scalar nextEmission = emissionInterval;
+        Scalar nextOutput = 0.0;
+        SolverInfo densityInfo, divergenceInfo;
+        size_t frame = 0;
+        while (frame < maxFrames) {
+            if (time >= nextOutput) {
+                std::vector<Particle> fluid;
+                std::ranges::copy_if(particles, std::back_inserter(fluid),
+                                     [](const Particle &p) { return !p.isBoundary; });
+                for (size_t i = 0; i < fluid.size(); ++i)
+                    fluid[i].id = i;
+                writeFrame(outputFolder, frame++, time, fluid);
+                std::cout << "Frame " << frame << "/" << maxFrames << std::endl;
+                nextOutput += 1.0 / 50.0;
+                continue;
+            }
+            if (waterfall && time >= nextEmission) {
+                emitWaterfallLayer(particles, ny, nz);
+                updateDensityAndFactor(particles, search);
+                nextEmission = time + emissionInterval;
+            }
+            time += step(particles, densityInfo, divergenceInfo, search);
+        }
+        return 0;
+    }
+
     std::vector<Vector3> positions;
     std::vector<Scalar> densities;
     for (const Particle &p : particles) {
@@ -448,6 +510,7 @@ int main(const int argc, char **argv) {
     Scalar time = 0.0;
     Scalar nextEmission = emissionInterval;
     SolverInfo densityInfo, divergenceInfo;
+    
     polyscope::state::userCallback = [&]() {
         ImGui::Text("Scene: %s", scene.c_str());
         ImGui::Checkbox("Run", &running);
@@ -465,7 +528,7 @@ int main(const int argc, char **argv) {
         for (int s = 0; s < steps; ++s) {
             if (waterfall && time >= nextEmission) {
                 emitWaterfallLayer(particles, ny, nz);
-                updateDensityAndFactor(particles, search); // new neighbours change both quantities
+                updateDensityAndFactor(particles, search);
                 nextEmission = time + emissionInterval;
             }
             time += step(particles, densityInfo, divergenceInfo, search);

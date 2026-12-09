@@ -18,6 +18,7 @@ struct Particle {
     bool isBoundary;
     Vector3 acceleration = Vector3::Zero();
     std::vector<size_t> neighbors; // indices into particles, including this particle
+    unsigned int id = 0;
 };
 
 struct SolverInfo {
