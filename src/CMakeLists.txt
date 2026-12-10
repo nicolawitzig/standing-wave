@@ -1,19 +1,23 @@
 add_executable(standing_wave
     main.cpp
-    boundary.cpp
-    mesh.cpp
+    scene.cpp
+    scene_preset.cpp
     simulation.cpp
+    visualizer.cpp
+    vtk.cpp
 )
 
 target_sources(standing_wave PUBLIC
     FILE_SET HEADERS
     FILES
-    boundary.h
     common.h
-    mesh.h
+    scene.h
+    scene_preset.h
     simulation.h
+    visualizer.h
+    vtk.h
 )
-target_link_libraries(standing_wave igl::core polyscope)
+target_link_libraries(standing_wave igl::core polyscope CLI11::CLI11)
 
 
 option(SPH_ENABLE_OMP "Use OpenMP for CPU solvers" ON)

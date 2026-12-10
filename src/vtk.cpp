@@ -5,6 +5,7 @@
 void writeFrame(
     const std::filesystem::path &folder, const size_t frame, const double time, const std::vector<Particle> &particles
 ) {
+    std::filesystem::create_directories(folder);
     const auto path = folder / ("ParticleData_Fluid_" + std::to_string(frame) + ".vtk");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
