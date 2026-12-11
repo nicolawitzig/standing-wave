@@ -9,12 +9,12 @@ import numpy as np
 import pyvista as pv
 
 
-def compare(executable, folder, scene, duration, count):
+def compare(executable, folder, scene, frames, count):
     series = []
     for mode in ("cpu", "gpu"):
         path = folder / f"{scene}-{mode}"
         subprocess.run(
-            [executable, str(duration), path, scene, str(count)],
+            [executable, scene, str(count), path, str(frames), "--write"],
             env=dict(os.environ, SPH_PRESSURE_BACKEND=mode), check=True,
         )
         series.append(sorted(path.glob("ParticleData_Fluid_*.vtk")))
@@ -37,7 +37,7 @@ if __name__ == "__main__":
     parser.add_argument("sph", type=Path)
     executable = parser.parse_args().sph.resolve()
     with TemporaryDirectory() as directory:
-        # Cube reaches the floor. Wave emits and drains, invalidating cached geometry.
-        compare(executable, Path(directory), "cube", 0.25, 64)
-        compare(executable, Path(directory), "wave", 0.12, 2880)
+        # Compare short trajectories including a changing fluid count.
+        compare(executable, Path(directory), "cube", 14, 64)
+        compare(executable, Path(directory), "wave", 7, 2880)
     print("CPU and GPU pressure trajectories agree within tolerance.")

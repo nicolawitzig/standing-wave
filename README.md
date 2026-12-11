@@ -1,9 +1,9 @@
 # DFSPH fluid simulation
 
-Build with CMake and Eigen 3, then simulate two seconds and view the exported frames.
+Build with a C++20 compiler and CMake 3.28 or newer. This example simulates two seconds and reconstructs the fluid surface.
 
 ```sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build
 ./build/src/standing_wave cube 512 output/cube 101 --write
 python tools/view_vtk.py output/cube
@@ -13,7 +13,13 @@ python tools/view_obj.py output/cube_obj
 
 Usage is `standing_wave [cube|waterfall|wintiwelle] [initial-particle-count] [output-dir] [frame-count] [--write]`. The default scene is a falling cube with 2048 fluid particles. The waterfall starts with 128 fluid particles by default and emits more as it runs. Wintiwelle starts with 512 fluid particles by default. The solver samples the scene mesh to create stationary boundary particles.
 
-Without --write, the program opens an interactive Polyscope viewer, where you can run or single-step the simulation. The output folder and frame count are only used with --write, which must be the last argument.
+The interactive Polyscope viewer opens paused. Select a preset, adjust the framerate and substeps, or change the pressure tolerances and iteration limit while running. **Restart with spacing** resamples both the fluid and the boundaries. The CFL limit can subdivide a requested step. The default kernel support radius is twice the particle spacing.
+
+Use `--help` for named options, including `--particle_spacing` as an alternative to the positional initial count, plus `--kernel_radius`, `--density`, and `--viscosity`. For example:
+
+```sh
+./build/src/standing_wave --scene wintiwelle --particle_spacing 0.18
+```
 
 With --write, the output folder defaults to output and the frame count to 250 (about 5 simulated seconds). Choose a new or empty output folder. The simulator writes params.txt (particle radius and mass) and binary ParticleData_Fluid_<frame>.vtk files at time zero and then every 0.02 simulated seconds, so 101 frames cover two seconds. Each frame contains fluid particle positions, IDs, density and velocity. The viewer requires polyscope, pyvista and numpy.
 
@@ -46,31 +52,17 @@ Example with smoothing:
 ./build/src/surface/surface_converter output/cube output/cube_obj 0.5 0.5 2.0 0 10
 ```
 
-## Interactive Wintiwelle scene
-
-Build the merged Polyscope executable, then open the channel:
+## Wintiwelle and scene construction
 
 ```sh
-cmake -S . -B build/merged -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
-cmake --build build/merged --config Release --target standing_wave
-./build/merged/src/standing_wave wintiwelle
-```
-
-The viewer opens paused. Select **Run** for playback or **Step** for one solver
-step. The mesh supplies the stationary boundary particles. The displayed fluid
-starts in the lowest pool, and the inlet begins feeding the upper bed on the
-first step. The number after the scene name sets the initial fluid count. Increasing it also increases the resolution of boundary sampling.
-
-To export four frames with the same inlet, outlet, and boundary geometry:
-
-```sh
-./build/merged/src/standing_wave wintiwelle 512 output/wintiwelle 4 --write
+./build/src/standing_wave wintiwelle
+./build/src/standing_wave wintiwelle 512 output/wintiwelle 4 --write
 python tools/view_vtk.py output/wintiwelle
 ```
 
-The output includes `wave_channel.obj` for playback. The runtime mesh comes
-from the Wintiwelle STEP assembly, with grate panels represented as solid
-envelopes. The scene name `wave` is an alias for `wintiwelle`.
+The `wave` alias selects Wintiwelle. Its collider loads `models/wintiwelle/channel_mesh.obj`, tessellated from the STEP assembly in metres with solid envelopes for grate panels. The downstream pool is seeded at time zero. A second box emitter feeds the upper bed at 1.8 m/s, starting on the first solver step. Each new layer is one spacing thick. Pressure and gravity act on the particles after emission. At the default 512-particle resolution, a three-second CPU run showed particles escaping the channel. The standing wave and discharge still need validation.
+
+The three presets are defined in `src/scene_preset.cpp`. Each assembles mesh colliders and box emitters. A kill plane removes fluid on the side its normal points into. A kill box removes fluid inside its oriented bounds. Wintiwelle uses a box aligned with the downstream lip and a plane 0.5 m below the bed. The waterfall ledge is a sampled collider. Both front ends call the same simulation and export routines. Wintiwelle exports its collider as `wave_channel.obj` for playback.
 
 ## Pressure solver device
 
@@ -86,7 +78,7 @@ Existing scene commands use automatic selection. Set `SPH_PRESSURE_BACKEND` to
 and report any error. For example, on macOS or Linux:
 
 ```sh
-SPH_PRESSURE_BACKEND=gpu ./build/merged/src/standing_wave wintiwelle 512 output/wave-gpu 4 --write
+SPH_PRESSURE_BACKEND=gpu ./build/src/standing_wave wintiwelle 512 output/wave-gpu 4 --write
 ```
 
 In Windows PowerShell, set `$env:SPH_PRESSURE_BACKEND = "gpu"` before running

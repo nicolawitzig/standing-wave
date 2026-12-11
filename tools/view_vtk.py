@@ -51,9 +51,11 @@ def main():
     ps.set_ground_plane_mode("none")
 
     channel = os.path.join(os.path.dirname(files[0]), "wave_channel.obj")
+    if not os.path.isfile(channel):
+        channel = os.path.join(os.path.dirname(files[0]), "scene.obj")
     if os.path.isfile(channel):
         bed = pv.read(channel)
-        ps.register_surface_mesh("channel bed and weir", bed.points, bed.regular_faces)
+        ps.register_surface_mesh("scene geometry", bed.points, bed.regular_faces)
 
     pts, _ = load(0)
     cloud = ps.register_point_cloud("fluid", pts)

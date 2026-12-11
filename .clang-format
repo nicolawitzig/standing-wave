@@ -1,6 +1,7 @@
 ---
 BasedOnStyle: Microsoft
 AlignAfterOpenBracket: true
+AllowShortFunctionsOnASingleLine: Empty
 BreakAfterOpenBracketBracedList: true
 BreakAfterOpenBracketFunction: true
 BreakBeforeCloseBracketBracedList: true
@@ -14,3 +15,4 @@ BreakBeforeTemplateCloser: true
 BreakTemplateDeclarations: Yes
 Cpp11BracedListStyle: Block
 SpaceBeforeCpp11BracedList: true
+SpaceInEmptyBlock: true

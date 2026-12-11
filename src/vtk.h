@@ -4,6 +4,7 @@
 #include <span>
 
 #include "simulation.h"
+#include "scene_preset.h"
 
 // Legacy binary VTK stores every numeric value in big-endian byte order.
 template <typename T>
@@ -16,3 +17,4 @@ void writeBigEndian(std::ostream &out, T value) {
 }
 
 void writeFrame(const std::filesystem::path &folder, size_t frame, double time, std::span<const Particle> particles);
+void writeScene(const std::filesystem::path &folder, const Simulation &simulation, ScenePreset preset);

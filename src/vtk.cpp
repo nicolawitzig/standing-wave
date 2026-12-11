@@ -5,6 +5,7 @@
 void writeFrame(
     const std::filesystem::path &folder, const size_t frame, const double time, std::span<const Particle> particles
 ) {
+    std::filesystem::create_directories(folder);
     const auto path = folder / ("ParticleData_Fluid_" + std::to_string(frame) + ".vtk");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -37,4 +38,28 @@ void writeFrame(
             writeBigEndian(out, static_cast<double>(p.velocity[axis]));
     out << '\n';
     out.close();
+}
+void writeScene(const std::filesystem::path &folder, const Simulation &simulation, ScenePreset preset) {
+    std::filesystem::create_directories(folder);
+    const auto &params = simulation.parameters;
+    const Scalar spacing = params.particleSpacing;
+    std::ofstream metadata;
+    metadata.exceptions(std::ios::failbit | std::ios::badbit);
+    metadata.open(folder / "params.txt");
+    metadata << std::setprecision(17) << spacing / 2 << ' ' << params.restDensity * spacing * spacing * spacing << '\n';
+    metadata.close();
+
+    std::ofstream obj;
+    obj.exceptions(std::ios::failbit | std::ios::badbit);
+    obj.open(folder / (preset == ScenePreset::Wintiwelle ? "wave_channel.obj" : "scene.obj"));
+    obj << std::setprecision(std::numeric_limits<Scalar>::max_digits10);
+    size_t offset = 1;
+    for (const auto &collider : simulation.scene.colliders) {
+        for (const Vector3 &v : collider.mesh.vertices.rowwise())
+            obj << "v " << (collider.transform * v).transpose() << '\n';
+        for (const auto &f : collider.mesh.faces.rowwise())
+            obj << "f " << f[0] + offset << ' ' << f[1] + offset << ' ' << f[2] + offset << '\n';
+        offset += collider.mesh.vertices.rows();
+    }
+    obj.close();
 }
