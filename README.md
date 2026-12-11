@@ -60,7 +60,7 @@ Example with smoothing:
 python tools/view_vtk.py output/wintiwelle
 ```
 
-The `wave` alias selects Wintiwelle. Its collider loads `models/wintiwelle/channel_mesh.obj`, tessellated from the STEP assembly in metres with solid envelopes for grate panels. The downstream pool is seeded at time zero. A second box emitter feeds the upper bed at 1.8 m/s, starting on the first solver step. Each new layer is one spacing thick. Pressure and gravity act on the particles after emission. At the default 512-particle resolution, a three-second CPU run showed particles escaping the channel. The standing wave and discharge still need validation.
+The `wave` alias selects Wintiwelle. Its collider loads `models/wintiwelle/channel_mesh.obj`, tessellated from the STEP assembly in metres with solid envelopes for grate panels. The downstream pool is seeded at time zero. A second box emitter feeds the upper bed at 1.8 m/s, starting on the first solver step. Each new layer is one spacing thick. Both the Wintiwelle and waterfall inlets skip a site if a fluid particle is within 0.8 spacings. Before advection, fluid upstream of the plane 1.5 spacings past the inlet takes the prescribed inlet velocity. Downstream, the solver evolves the velocity freely.
 
 The three presets are defined in `src/scene_preset.cpp`. Each assembles mesh colliders and box emitters. A kill plane removes fluid on the side its normal points into. A kill box removes fluid inside its oriented bounds. Wintiwelle uses a box aligned with the downstream lip and a plane 0.5 m below the bed. The waterfall ledge is a sampled collider. Both front ends call the same simulation and export routines. Wintiwelle exports its collider as `wave_channel.obj` for playback.
 

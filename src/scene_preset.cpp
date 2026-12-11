@@ -96,8 +96,9 @@ Scene setupWintiwelleScene(Scalar spacing, std::optional<size_t> initialCount) {
     }
     scene.emitters.push_back(boxEmitter({66.5f + marginX, spacing / 2, 4 + marginZ}, {2.4f, depth, 5}, Vector3::Zero()));
     const Vector3 inflow(1.8f, 0, 0);
+    const Scalar inletRows = std::max(1.0f, std::round(0.30f / spacing));
     scene.emitters.push_back(boxEmitter({16, 2.5f + spacing / 2, 9.35f + marginZ},
-                                        {spacing, std::max(spacing, 0.30f), 5}, inflow, spacing / inflow.x()));
+                                        {spacing, inletRows * spacing, 5}, inflow, spacing / inflow.x()));
 
     scene.killPlanes.push_back({{0, -0.5f, 0}, -Vector3::UnitY()});
     // The long face follows the downstream lip between its two CAD endpoints.

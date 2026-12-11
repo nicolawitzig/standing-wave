@@ -320,7 +320,13 @@ void Simulation::emitFluidParticles() {
         const Emitter &emitter = scene.emitters.at(i);
         size_t &emissionCount = emissions.at(i);
         if (emissionCount * emitter.emissionInterval <= time) {
-            const std::vector emitted = emitter.sample(parameters.restDensity, parameters.particleSpacing);
+            auto emitted = emitter.sample(parameters.restDensity, parameters.particleSpacing);
+            const Scalar minDistance = 0.8f * parameters.particleSpacing;
+            std::erase_if(emitted, [&](const Particle &site) {
+                return std::ranges::any_of(fluid(), [&](const Particle &p) {
+                    return (p.position - site.position).squaredNorm() < minDistance * minDistance;
+                });
+            });
             particles.insert(particles.end() - boundaryCount, emitted.begin(), emitted.end());
             wasEmitted = true;
             ++emissionCount;
@@ -365,6 +371,16 @@ Scalar Simulation::step(const Scalar maxDt) {
         i.velocity += dt * i.acceleration;
 
     densityInfo = solvePressure(particles, parameters, dt, true); // Algorithm 5, constant density solver
+    // Maintain each inlet velocity through the first 1.5 spacings before advection.
+    for (const Emitter &inlet : scene.emitters) {
+        if (inlet.emissionInterval == Emitter::once || inlet.emissionVelocity.isZero(0)) continue;
+        const Vector3 downstream = inlet.emissionVelocity.normalized();
+        for (Particle &p : particles) {
+            if (p.isBoundary) break;
+            if ((p.position - inlet.transform.translation()).dot(downstream) < 1.5f * parameters.particleSpacing)
+                p.velocity = inlet.emissionVelocity;
+        }
+    }
     for (Particle &i : particles) {
         if (i.isBoundary) break;
         i.position += dt * i.velocity;
