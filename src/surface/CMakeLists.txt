@@ -3,6 +3,7 @@ add_executable(surface_converter
     main.cpp
     playback.cpp
     marching_cubes.cpp
+    mesh_smoothing.cpp
     vtk_reader.cpp
 )
 target_link_libraries(surface_converter PRIVATE
