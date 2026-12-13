@@ -36,9 +36,7 @@ Mesh Mesh::readObj(const std::filesystem::path &path) {
     return mesh;
 }
 
-std::vector<Particle> Collider::sample(
-    const Scalar kernelRadius, const Scalar restDensity, NeighborSearch &search
-) const {
+std::vector<Particle> Collider::sample(const Scalar kernelRadius, const Scalar restDensity) const {
     const Scalar samplingRadius = kernelRadius * samplingRadiusFactor;
     MatrixX3 barycentric;
     Eigen::VectorXi faceIndices;
@@ -46,11 +44,13 @@ std::vector<Particle> Collider::sample(
     igl::blue_noise(mesh.vertices, mesh.faces, samplingRadius, barycentric, faceIndices, positions);
 
     std::vector<Particle> particles;
+    particles.reserve(positions.rows());
     for (const Vector3 &pos : positions.rowwise()) {
-        particles.emplace_back(pos, Vector3::Zero(), 0, true);
+        particles.emplace_back(pos, Vector3::Zero(), 0);
     }
 
-    search.findNeighbors(particles, kernelRadius);
+    // Compute weights within this collider before adding it to the static grid.
+    NeighborSearch().findNeighbors(particles, kernelRadius, {});
     for (Particle &particle : particles) {
         Scalar kernelSum = 0;
         for (const size_t j : particle.neighbors) {

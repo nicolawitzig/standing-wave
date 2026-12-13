@@ -159,7 +159,7 @@ void Visualizer::init() {
 
         ImGui::Separator();
 
-        ImGui::Text("Fluid: %zu   Boundary: %zu", m_simulation.fluid().size(), m_simulation.boundaryCount);
+        ImGui::Text("Fluid: %zu   Boundary: %zu", m_simulation.fluid().size(), m_simulation.boundary.size());
         ImGui::Text(
             "Density: %d iterations, %.4f%% error",
             m_simulation.densityInfo.iterations,

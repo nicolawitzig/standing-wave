@@ -34,9 +34,11 @@ GpuPressure::GpuPressure() {
     std::cerr << "Pressure backend: " << (m_device ? m_device->name : "CPU (OpenMP)") << '\n';
 }
 
-void GpuPressure::prepare(const std::vector<Particle> &particles, Scalar restDensity) {
+void GpuPressure::prepare(const Simulation &sim) {
+    const auto &particles = sim.particles;
+    const Scalar restDensity = sim.parameters.restDensity;
     const size_t n = particles.size();
-    if (n >= UINT32_MAX)
+    if (n + sim.boundary.size() >= UINT32_MAX)
         throw std::runtime_error("GPU particle index overflow");
     m_positions.resize(n);
     m_material.resize(n);
@@ -59,8 +61,14 @@ void GpuPressure::prepare(const std::vector<Particle> &particles, Scalar restDen
     auto upload = [&](Buffer slot, const auto &data) {
         const size_t bytes = data.size() * sizeof(data[0]);
         m_device->reserve(slot, bytes);
-        m_device->write(slot, data.data(), bytes);
+        if (bytes) m_device->write(slot, data.data(), bytes);
     };
+    if (m_boundaryOwner != &sim) {
+        // Position and mass have the same layout as a float4 in both kernels.
+        static_assert(sizeof(BoundaryParticle) == sizeof(Float4));
+        upload(Boundary, sim.boundary);
+        m_boundaryOwner = &sim;
+    }
     upload(Positions, m_positions);
     upload(Material, m_material);
     upload(Offsets, m_offsets);
@@ -68,28 +76,18 @@ void GpuPressure::prepare(const std::vector<Particle> &particles, Scalar restDen
     m_device->reserve(Gradients, edges * sizeof(Float4));
 }
 
-bool GpuPressure::solve(
-    std::vector<Particle> &particles,
-    Scalar h,
-    Scalar dt,
-    Scalar restDensity,
-    bool densitySolve,
-    Scalar tolerance,
-    int limit,
-    SolverInfo &info
-) {
+bool GpuPressure::solve(Simulation &sim, Scalar dt, bool densitySolve, SolverInfo &info) {
     if (!m_device)
         return false;
     try {
+        auto &particles = sim.particles;
         const size_t n = particles.size();
-        const auto it = std::ranges::find_if(particles, &Particle::isBoundary);
-        // assume boundary particles are at end and only process fluid particles
-        const size_t numFluid = std::distance(particles.begin(), it);
-
-        if (numFluid == 0) return true;
-        const size_t groups = (numFluid + groupSize - 1) / groupSize;
-        if (!m_geometryValid)
-            prepare(particles, restDensity);
+        const auto &settings = sim.parameters;
+        const Scalar h = settings.kernelRadius();
+        const Scalar tolerance = densitySolve ? settings.densityTolerance : settings.divergenceTolerance;
+        const size_t groups = (n + groupSize - 1) / groupSize;
+        if (m_boundaryOwner != &sim) invalidateGeometry();
+        if (!m_geometryValid) prepare(sim);
         m_velocities.resize(n);
         for (size_t i = 0; i < n; ++i) {
             const Vector3 &v = particles[i].velocity;
@@ -101,14 +99,14 @@ bool GpuPressure::solve(
             uint32_t count, density, minimum, maximum;
             float h, derivativeScale, dt, tolerance;
         } params{
-            uint32_t(numFluid),
+            uint32_t(n),
             uint32_t(densitySolve),
             densitySolve ? 2u : 1u,
-            uint32_t(limit),
+            uint32_t(settings.maxIterations),
             float(h),
             float(8.0 / (3.141592653589793 * std::pow(h, 4))),
             float(dt),
-            float(tolerance * restDensity)
+            float(tolerance * settings.restDensity)
         };
         struct {
             uint32_t iterations, done;
@@ -147,7 +145,7 @@ bool GpuPressure::solve(
         // Commit only after a complete solve, so fallback can retry the same CPU state.
         for (size_t i = 0; i < n; ++i)
             particles[i].velocity = Vector3(m_velocities[i][0], m_velocities[i][1], m_velocities[i][2]);
-        info = {int(progress.iterations), progress.meanError / restDensity};
+        info = {int(progress.iterations), progress.meanError / settings.restDensity};
         return true;
     } catch (const std::exception &e) {
         if (m_required)

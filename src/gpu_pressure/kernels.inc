@@ -23,7 +23,7 @@ typedef struct { uint count, density, minimum, maximum; float h, derivativeScale
 typedef struct { uint iterations, done; float meanError; } Progress;
 #define ARGS ARG(0,const float4,pos), ARG(1,const float2,material), ARG(2,const uint,offsets), \
     ARG(3,const uint,ids), ARG(4,float4,gradient), ARG(5,float4,velocity), ARG(6,float,coeff), \
-    ARG(7,float,sums), ARG(8,const Params,p), ARG(9,Progress,state) IDS
+    ARG(7,float,sums), ARG(8,const Params,p), ARG(9,Progress,state), ARG(10,const float4,wall) IDS
 
 // Cache m_j * grad_i(W_ij) on the directed edges of the neighbour graph (Eq. 4).
 KERNEL void buildGradients(ARGS) {
@@ -31,11 +31,12 @@ KERNEL void buildGradients(ARGS) {
     if (i >= p->count) return;
     for (uint edge=offsets[i]; edge<offsets[i+1]; ++edge) {
         uint j = ids[edge];
-        float3 r = pos[i].xyz - pos[j].xyz;
+        float4 neighbor = j < p->count ? pos[j] : wall[j - p->count];
+        float3 r = pos[i].xyz - neighbor.xyz;
         float dist = length(r);
         float q = dist / p->h;
         float deriv = q <= 0.5f ? 18*q*q - 12*q : -6*(1-q)*(1-q);
-        float scale = dist > 0 && q < 1 ? pos[j].w * p->derivativeScale * deriv / dist : 0;
+        float scale = dist > 0 && q < 1 ? neighbor.w * p->derivativeScale * deriv / dist : 0;
         gradient[edge] = VEC4(r.x*scale, r.y*scale, r.z*scale, 0);
     }
 }
@@ -57,8 +58,11 @@ KERNEL void estimate(ARGS) {
     float error = 0;
     if (i < p->count) {
         float rate = 0;
-        for (uint edge=offsets[i]; edge<offsets[i+1]; ++edge)
-            rate += dot(velocity[i].xyz - velocity[ids[edge]].xyz, gradient[edge].xyz);
+        for (uint edge=offsets[i]; edge<offsets[i+1]; ++edge) {
+            uint j = ids[edge];
+            float4 vj = j < p->count ? velocity[j] : VEC4(0,0,0,0);
+            rate += dot(velocity[i].xyz - vj.xyz, gradient[edge].xyz);
+        }
         float residual = p->density ? material[i].x + p->dt * rate : rate;
         error = isfinite(residual) ? max(residual, 0.0f) : INFINITY;
         coeff[i] = error * material[i].y / (p->density ? p->dt : 1.0f);

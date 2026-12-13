@@ -21,12 +21,16 @@ inline Scalar cubicSplineKernel(const Vector3 &r, const Scalar h) {
     return 0.0;
 }
 
+struct BoundaryParticle {
+    Vector3 position;
+    Scalar mass;
+};
+
 struct Particle {
     Particle() = delete;
 
-    [[nodiscard]] Particle(Vector3 position, Vector3 velocity, const Scalar mass, const bool isBoundary = false)
-        : id(++s_nextParticleId), position(std::move(position)), velocity(std::move(velocity)), mass(mass),
-          isBoundary(isBoundary) { }
+    [[nodiscard]] Particle(Vector3 position, Vector3 velocity, const Scalar mass)
+        : id(++s_nextParticleId), position(std::move(position)), velocity(std::move(velocity)), mass(mass) { }
 
     unsigned int id;
     Vector3 position;
@@ -35,9 +39,9 @@ struct Particle {
     Scalar density = 0.0;
     Scalar pressure = 0.0;
     Scalar factor = 0.0; // k_i in Equation 79
-    bool isBoundary;
     Vector3 acceleration = Vector3::Zero();
-    std::vector<size_t> neighbors; // indices into particles, including this particle
+    // Indices address fluid first (including self), then the static boundary.
+    std::vector<size_t> neighbors;
 
   private:
     static unsigned int s_nextParticleId;
@@ -48,17 +52,27 @@ struct SolverInfo {
     Scalar error = 0.0; // mean positive residual divided by restDensity
 };
 
-/// Holds memory required for neighborhood search to avoid reallocating for every step
+/// Retains occupied grid cells between fixed-radius neighbor searches.
 class NeighborSearch {
   public:
-    void findNeighbors(std::vector<Particle> &particles, Scalar h, bool queryBoundary = true);
+    void setBoundary(std::span<const BoundaryParticle> boundary, Scalar h);
+    void findNeighbors(std::vector<Particle> &particles, Scalar h, std::span<const BoundaryParticle> boundary);
 
   private:
     struct Cell {
         Eigen::Vector3i coordinates;
-        std::vector<size_t> particles;
+        std::vector<size_t> indices;
     };
-    std::unordered_map<size_t, size_t> m_slotByKey;
+    struct CellHash {
+        size_t operator()(const Vector3i &c) const {
+            return (size_t(c.x()) * 73856093u) ^ (size_t(c.y()) * 19349663u) ^ (size_t(c.z()) * 83492791u);
+        }
+    };
+    void removeFromCell(size_t index);
+
+    std::unordered_map<Vector3i, std::vector<size_t>, CellHash> m_boundaryCells;
+    std::unordered_map<Vector3i, size_t, CellHash> m_slotByKey;
+    std::vector<Vector3i> m_particleCells;
     std::vector<Cell> m_cells;
 };
 
@@ -83,16 +97,16 @@ struct Simulation {
     Scalar step(Scalar maxDt);
     void advanceTo(double targetTime, Scalar maxDt);
     std::span<const Particle> fluid() const {
-        return std::span(particles).first(particles.size() - boundaryCount);
+        return particles;
     }
 
     Scene scene;
     SimulationParameters parameters;
     NeighborSearch neighbor_search;
 
-    std::vector<Particle> particles;
+    std::vector<Particle> particles; // Fluid only
+    std::vector<BoundaryParticle> boundary;
     std::vector<size_t> emissions;
-    size_t boundaryCount = 0;
     double time = 0;
     SolverInfo divergenceInfo;
     SolverInfo densityInfo;

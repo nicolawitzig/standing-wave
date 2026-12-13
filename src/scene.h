@@ -5,7 +5,6 @@
 
 #include "common.h"
 
-class NeighborSearch;
 struct Particle;
 
 /// Emits fluid particles over time at the specified rate.
@@ -30,7 +29,7 @@ struct Mesh {
 /// A static boundary for the fluid simulation.
 /// Colliders are defined by a mesh which is sampled using blue noise to determine the boundary particles.
 struct Collider {
-    [[nodiscard]] std::vector<Particle> sample(Scalar kernelRadius, Scalar restDensity, NeighborSearch &search) const;
+    [[nodiscard]] std::vector<Particle> sample(Scalar kernelRadius, Scalar restDensity) const;
 
     Mesh mesh;
     Transform3 transform;

@@ -1,7 +1,6 @@
 // grid.h
 // Regular 3D grid of scalar values (the field Φ lives on its points).
-// Inputs: a bounding box (from ParticleSet::paddedBounds(kernel.supportRadius()))
-//         and a cell size dx (cubeSizeFactor * particleRadius).
+// The converter uses a padded bounding box and one particle radius per cell.
 #pragma once
 
 #include "particle_set.h" // Vec3, Aabb

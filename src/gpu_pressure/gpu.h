@@ -11,19 +11,14 @@ class GpuPressure {
     void invalidateGeometry() {
         m_geometryValid = false;
     }
-    bool solve(
-        std::vector<Particle> &particles,
-        Scalar h,
-        Scalar dt,
-        Scalar restDensity,
-        bool densitySolve,
-        Scalar tolerance,
-        int limit,
-        SolverInfo &info
-    );
+    void invalidateBoundary() {
+        m_boundaryOwner = nullptr;
+    }
+    bool solve(Simulation &sim, Scalar dt, bool densitySolve, SolverInfo &info);
 
   private:
-    void prepare(const std::vector<Particle> &particles, Scalar restDensity);
+    void prepare(const Simulation &sim);
+    const Simulation *m_boundaryOwner = nullptr;
     std::unique_ptr<ComputeDevice> m_device;
     bool m_required = false;
     bool m_geometryValid = false;

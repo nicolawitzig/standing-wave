@@ -16,6 +16,7 @@ enum Buffer {
     GroupErrors,
     Parameters,
     Status,
+    Boundary,
     BufferCount
 };
 enum Kernel {

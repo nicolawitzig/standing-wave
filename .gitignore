@@ -9,6 +9,9 @@ build/
 .polyscope.ini
 imgui.ini
 
+# Local agent instructions
+/AGENTS.md
+
 # SplishSplash
 reference/scenes/Cache/
 reference/output/
