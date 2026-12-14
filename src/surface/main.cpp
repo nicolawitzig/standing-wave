@@ -15,6 +15,7 @@
 #include "field.h"
 #include "grid.h"
 #include "marching_cubes.h"
+#include "mesh_smoothing.h"
 #include "triangle_mesh.h"
 #include "playback.h"
 #include "particle_set.h"
@@ -121,6 +122,9 @@ void processFrame(const fs::path &vtkPath, const fs::path &meshPath, const Param
     sw::marchingCubes(grid, mesh);
     if (mesh.empty())
         throw std::runtime_error("Marching Cubes produced an empty mesh");
+
+    // Smooth the fluid surface before the playback writer computes normals.
+    sw::smooth_mesh(mesh, particles, supportRadius, volumes, /*N_HS=*/13.0, /*iterations=*/10);
 
     fs::create_directories(meshPath.parent_path());
     playback::writeMesh(mesh, meshPath);
