@@ -13,13 +13,15 @@ namespace sw {
 class Grid {
 public:
     Grid() : origin_(Eigen::Vector3d::Zero()), dx_(1.0), nx_(0), ny_(0), nz_(0) {} //default constructor 
+
     Grid(const Aabb& box, double dx):
-        origin_(box.min()),
-        dx_(dx),
-        nx_(int(std::ceil((box.max().x() - box.min().x())/dx_)) + 1), 
-        ny_(int(std::ceil((box.max().y() - box.min().y())/dx_)) + 1), 
-        nz_(int(std::ceil((box.max().z() - box.min().z())/dx_)) + 1), 
-        values_(std::vector<double>(nx_*ny_*nz_, 0))
+    // Snap down to a multiple of dx, so all frames share one lattice.
+    origin_(((box.min() / dx).array().floor() * dx).matrix()),
+    dx_(dx),
+    nx_(int(std::ceil((box.max().x() - origin_.x()) / dx_)) + 1),
+    ny_(int(std::ceil((box.max().y() - origin_.y()) / dx_)) + 1),
+    nz_(int(std::ceil((box.max().z() - origin_.z()) / dx_)) + 1),
+    values_(std::size_t(nx_) * ny_ * nz_, 0.0)
     {}
     // sizes
     int nx() const {
