@@ -1,5 +1,5 @@
 // Playback of indexed surfaces. Only the frame payload changes during animation.
-#include "render.h"
+#include "water.h"
 #include <algorithm>
 #include <chrono>
 #include <deque>
@@ -7,11 +7,11 @@
 #include <iostream>
 #include <map>
 #include <optional>
-
+ 
 using namespace playback;
 using namespace glm;
 using Clock = std::chrono::steady_clock;
-
+ 
 struct Camera {
     vec3 center;
     float distance, yaw, pitch;
@@ -24,10 +24,13 @@ struct Camera {
         auto proj = perspective(radians(45.f), float(w)/h, distance*.001f, distance + span*4);
         glUseProgram(s.id);
         glUniform3fv(s.eye, 1, value_ptr(eye));
-        glUniformMatrix4fv(s.mvp, 1, GL_FALSE, value_ptr(proj * view));
+        const mat4 mvp = proj * view;
+        glUniformMatrix4fv(s.mvp, 1, GL_FALSE, value_ptr(mvp));
+        glUniformMatrix4fv(s.invMvp, 1, GL_FALSE, value_ptr(inverse(mvp)));
+        glUniform1f(s.depthScale, span * .02f);
     }
 };
-
+ 
 struct Controls {
     int index = 0, count;
     bool playing = false, scene = true, redraw = true, xray = false;
@@ -74,7 +77,7 @@ struct Controls {
         });
     }
 };
-
+ 
 // Filenames carry simulation frame numbers. A series may start after zero.
 std::vector<Frame> loadSeries(const fs::path &folder) {
     std::map<int, fs::path> sorted;
@@ -94,8 +97,8 @@ std::vector<Frame> loadSeries(const fs::path &folder) {
     for (const auto &[number, path] : sorted) frames.emplace_back(path);
     return frames;
 }
-
-void run(GLFWwindow *window, const fs::path &folder) {
+ 
+void run(GLFWwindow *window, const fs::path &folder, const fs::path &hdr) {
     const auto frames = loadSeries(folder);
     const int count = static_cast<int>(frames.size());
     size_t capacity = 0;
@@ -105,7 +108,7 @@ void run(GLFWwindow *window, const fs::path &folder) {
         lo = min(lo, frame.h.lo);
         hi = max(hi, frame.h.lo + frame.h.extent);
     }
-
+ 
     // The collider never moves. Upload it once and fit the camera to the whole run.
     std::optional<Frame> scene;
     std::optional<Buffer> bed;
@@ -123,11 +126,12 @@ void run(GLFWwindow *window, const fs::path &folder) {
     const Camera home{(lo + hi) * .5f, span * (tall ? 1.32f : .9f), .4f, tall ? 1.12f : .59f};
     Controls control(window, count, home);
     Program program;
+    WaterTextures water(hdr);
     Buffer ring[] = {Buffer(capacity), Buffer(capacity), Buffer(capacity)};
     int slot = 0;
     glEnable(GL_DEPTH_TEST);
     glClearColor(.943f, .959f, .968f, 1.f);
-
+ 
     // Only the render thread touches OpenGL. The queue holds the current
     // frame and up to six more, regardless of the length of the simulation.
     std::deque<std::future<std::vector<char>>> loading;
@@ -149,7 +153,7 @@ void run(GLFWwindow *window, const fs::path &folder) {
             continue;
         }
         control.redraw = false;
-
+ 
         const int i = control.index;
         if (ring[slot].frame != &frames[i]) {
             if (i != next) loading.clear(); // seek
@@ -164,23 +168,32 @@ void run(GLFWwindow *window, const fs::path &folder) {
             loading.pop_front();
             glfwSetWindowTitle(window, frames[i].path.stem().string().c_str());
         }
-
+ 
         glViewport(0, 0, w, h);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         control.camera.apply(program, w, h, span);
         if (bed && control.scene) {
             bed->draw(program, false);
-            if (control.xray) glClear(GL_DEPTH_BUFFER_BIT);
         }
+        water.capture(w, h); // what the water refracts
+        if (bed && control.scene && control.xray) glClear(GL_DEPTH_BUFFER_BIT);
+        // Pass 1: depth only, to find the nearest water surface
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         ring[slot].draw(program, true);
+ 
+        // Pass 2: shade just that surface; it composites the scene itself
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+        ring[slot].draw(program, true);
+        glDepthFunc(GL_LESS);
         glfwSwapBuffers(window);
         if (glGetError() != GL_NO_ERROR) throw std::runtime_error("OpenGL error");
     }
 }
-
+ 
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        std::cerr << "Usage: surface_viewer <mesh_dir>\n";
+    if (argc != 2 && argc != 3) {
+        std::cerr << "Usage: surface_viewer <mesh_dir> [environment.hdr]\n";
         return 1;
     }
     try {
@@ -195,7 +208,7 @@ int main(int argc, char **argv) {
         glfwSwapInterval(0);
         if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
             throw std::runtime_error("OpenGL loader failed");
-        run(window, argv[1]);
+        run(window, argv[1], argc == 3 ? argv[2] : "");
         glfwTerminate();
     } catch (const std::exception &ex) {
         glfwTerminate();
@@ -203,3 +216,4 @@ int main(int argc, char **argv) {
         return 1;
     }
 }
+ 

@@ -67,7 +67,7 @@ inline GLuint shader(GLenum type, const char *source) {
 
 struct Program {
     GLuint id = glCreateProgram();
-    GLint low, extent, surface, mvp, eye;
+    GLint low, extent, surface, mvp, eye, invMvp, depthScale;
     Program() {
         auto vs = shader(GL_VERTEX_SHADER, R"(
 #version 330 core
@@ -88,27 +88,58 @@ void main() {
 in vec3 world, normal;
 uniform vec3 eye;
 uniform bool surface;
+uniform mat4 mvp, invMvp;
+uniform sampler2D envMap, sceneColor, sceneDepth;
+uniform float depthScale; // length over which water tints noticeably
 out vec4 color;
+
+const float exposure = 1.0;                    // brightness of reflections
+const float ior = 1.333;
+const vec3 absorb = vec3(.55, .36, .30);       // per depthScale, red fades first
+const vec3 body = vec3(.29, .34, .37);         // colour of very deep water
+
+vec3 environment(vec3 d) {
+    vec2 uv = vec2(atan(d.z, d.x) / 6.2831853 + .5, acos(clamp(d.y, -1., 1.)) / 3.1415927);
+    return vec3(1.) - exp(-exposure * texture(envMap, uv).rgb);
+}
+// World position of the opaque scene seen at screen position uv.
+vec3 behind(vec2 uv, float z) {
+    vec4 p = invMvp * vec4(vec3(uv, z) * 2. - 1., 1.);
+    return p.xyz / p.w;
+}
 void main() {
     vec3 v = normalize(eye - world);
     vec3 n = normalize(normal);
     if (dot(n, v) < 0.) n = -n;
-    vec3 sun = normalize(vec3(-.5, .8, -.25));
-    float diffuse = max(dot(n, sun), 0.);
-    if (surface) {
-        vec3 r = reflect(-v, n);
-        float shine = pow(max(dot(r, sun), 0.), 48.);
-        float fresnel = pow(1. - clamp(dot(v, n), 0., 1.), 3.);
-        vec3 deep = vec3(.015, .22, .38);
-        vec3 light = vec3(.07, .68, .79);
-        vec3 water = mix(deep, light, .65 * diffuse + .18 * smoothstep(-.2, .35, r.y));
-        vec3 sky = mix(vec3(.36, .61, .74), vec3(.86, .99, 1.), smoothstep(0., .95, r.y));
-        color = vec4(mix(water, sky, .08 + .76 * fresnel) + .8 * shine, 1.);
-    } else {
+    if (!surface) {
+        vec3 sun = normalize(vec3(-.5, .8, -.25));
         vec3 face = normalize(cross(dFdx(world), dFdy(world)));
         float light = max(dot(face, sun), 0.);
         color = vec4(vec3(.84, .87, .90) * (.62 + .38 * light), 1.);
+        return;
     }
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(sceneColor, 0));
+    float z = texture(sceneDepth, uv).r;
+    // Water thickness along the view ray; empty background counts as deep.
+    float thick = z < 1. ? length(behind(uv, z) - world) : 2. * depthScale;
+
+    // Refraction: follow the bent ray and look up the scene where it ends.
+    vec3 t = refract(-v, n, 1. / ior);
+    vec4 q = mvp * vec4(world + t * min(thick, 1.5 * depthScale), 1.);
+    vec2 bent = q.w > 0. ? q.xy / q.w * .5 + .5 : uv;
+    // never pick up something that is in front of the water
+    if (texture(sceneDepth, bent).r < gl_FragCoord.z) bent = uv;
+    vec3 through = texture(sceneColor, bent).rgb;
+
+    vec3 keep = exp(-absorb * min(thick / depthScale, 4.));
+    vec3 transmitted = mix(body, through, keep);
+
+    vec3 r = reflect(-v, n);
+    r.y = abs(r.y); // rays that dip below the surface would see the sky again
+    float fresnel = .02 + .98 * pow(1. - clamp(dot(v, n), 0., 1.), 5.);
+    // boost over physical Fresnel so ripples stay readable from above
+    float refl = clamp(.12 + .88 * fresnel, 0., 1.);
+    color = vec4(mix(transmitted, environment(r), refl), 1.);
 })");
         glAttachShader(id, vs);
         glAttachShader(id, fs);
@@ -123,6 +154,12 @@ void main() {
         surface = glGetUniformLocation(id, "surface");
         mvp = glGetUniformLocation(id, "mvp");
         eye = glGetUniformLocation(id, "eye");
+        invMvp = glGetUniformLocation(id, "invMvp");
+        depthScale = glGetUniformLocation(id, "depthScale");
+        glUseProgram(id);
+        glUniform1i(glGetUniformLocation(id, "envMap"), 0);
+        glUniform1i(glGetUniformLocation(id, "sceneColor"), 1);
+        glUniform1i(glGetUniformLocation(id, "sceneDepth"), 2);
     }
     ~Program() { glDeleteProgram(id); }
 };
